@@ -1,0 +1,8 @@
+{
+  "$comment": "Copy to accounts/<name>/account.json (gitignored). scriptId comes from the Apps Script project URL. 'config' overrides src/config.ts defaults for this account only.",
+  "scriptId": "PASTE_SCRIPT_ID_HERE",
+  "config": {
+    "allowlist": ["@mybank.example", "boss@work.example"],
+    "triggerHour": 23
+  }
+}

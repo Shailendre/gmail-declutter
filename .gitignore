@@ -1,0 +1,35 @@
+# --- Dependencies & build output ---
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# --- Per-account deployment config (contains Apps Script IDs and personal overrides) ---
+# Only the template is tracked; real accounts live in accounts/<name>/ locally.
+accounts/*
+!accounts/example/
+!accounts/example/account.json
+
+# --- clasp (Apps Script CLI) ---
+.clasp.json
+.clasprc.json
+
+# --- Secrets & environment ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- Local tooling / editor / AI assistant settings ---
+.idea/
+.vscode/
+*.swp
+.claude/settings.local.json
+.mcp.json
+
+# --- OS & logs ---
+.DS_Store
+Thumbs.db
+npm-debug.log*
+*.log
