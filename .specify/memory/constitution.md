@@ -4,9 +4,16 @@ These principles override every other spec, plan, task, or convenience. Any chan
 
 ## I. No silent data loss
 - The most destructive action the system may take is **Move to Trash** (Gmail keeps Trash for 30 days).
-- Trash happens **only** to threads the user has labelled `AI/Approve-Delete`, and the label is re-checked on the live thread right before trashing.
-- Learned rules and teaching labels can label, archive or restore mail. They can **never** trash it.
-- Nothing is ever permanently purged. Quarantined items are never auto-trashed, however long they sit.
+- Trash happens on exactly two paths, both decided by the user:
+  1. **Approval:** the user labelled the thread `AI/Approve-Delete`.
+  2. **Retention the user configured:** the thread's label has `trashAfterDays` in `policy.json`. Then, and only if every condition holds:
+     - the newest message in the thread is at least that many days old
+     - the thread was visibly marked `AI/Expiring-Soon` in an earlier run, and that warning period (`retention.warnDays`) has passed since retention was turned on for the label
+     - the thread passes the guardrails again at trash time (starred, Important, user label, allowlist, contact, replied-to, taught Keep), and archived labels are not back in the Inbox
+- On both paths the required label (`AI/Approve-Delete` or `AI/Expiring-Soon`) is re-checked on the live thread right before trashing.
+- Retention is opt-in per label. It is never on by default, never applies to Needs-Review, and is capped per run.
+- Learned rules, filters, teaching labels and the classifier can label, archive or restore mail. They can **never** trash it.
+- Nothing is ever permanently purged. Without a configured `trashAfterDays`, quarantined and filed items are never auto-trashed, however long they sit.
 
 ## II. Guardrails before the model
 - Deterministic rules run before any LLM call.
@@ -38,7 +45,7 @@ These principles override every other spec, plan, task, or convenience. Any chan
 
 ## VI. Dry run comes first
 - `DRY_RUN` is on by default for every new deployment.
-- In dry run the system classifies and logs what it *would* do, but changes no thread and stores no learned rule.
+- In dry run the system classifies and logs what it *would* do, including what retention would warn about or trash, but changes no thread and stores no learned rule or retention start date.
 - Going live is an explicit, separate step.
 
 ## VII. Configuration is data; the engine is the same for everyone
@@ -50,12 +57,13 @@ These principles override every other spec, plan, task, or convenience. Any chan
 ## Governance
 - Changing a principle requires updating this file first, in its own commit, with a written reason.
 - Every spec and plan must state how it complies.
-- Principle I is covered by unit tests: trash must be reachable only from the Approve-Delete path.
+- Principle I is covered by unit tests: trash must be reachable only from the Approve-Delete path and the retention path, and the retention path only when every condition above holds.
 
-**Version**: 1.2.0 | **Ratified**: 2026-12-27 | **Last amended**: 2026-12-27
+**Version**: 1.3.0 | **Ratified**: 2026-12-27 | **Last amended**: 2026-12-27
 
 ## Amendments
 | Version | Date | Change | Reason |
 |---|---|---|---|
 | 1.1.0 | 2026-12-27 | I: rules can't trash. II: learned Keep added as a guardrail; learned rules run after guardrails; explicitly marked threads are the exception. VI: dry run stores no rules | The teach-by-correcting feature (spec US8). Feedback must never weaken the deletion gate or the guardrails |
 | 1.2.0 | 2026-12-27 | II: policy filters join the deterministic chain (guardrails → learned rules → filters → LLM). IV: filter translation sends no email; no secrets in deployment files. New VII: configuration is data, with three inputs, validated, and unable to switch off I-VI | Making the project deployable by anyone (spec US9, US10). Public configurability must not weaken safety |
+| 1.3.0 | 2026-12-27 | I: a second trash path, opt-in per-label retention (`trashAfterDays`), guarded by age of the newest message, a visible `AI/Expiring-Soon` warning period, guardrails re-checked at trash time, a live label check and a per-run cap. Never on by default; never for Needs-Review | The owner wants filed and quarantined mail to clear itself after a set period instead of staying archived forever (spec US11). The guarantee changes from "nothing is trashed without approval" to "nothing is trashed without approval or a retention rule you wrote, after a visible warning" |
