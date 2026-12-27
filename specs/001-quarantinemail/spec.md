@@ -1,4 +1,4 @@
-# Feature Spec: QuarantineMail v1.3
+# Feature Spec: QuarantineMail v1.4
 
 **Branch**: `001-quarantinemail` | **Status**: Clarified, implemented, pending manual verification | **Updated**: 2026-12-27
 
@@ -8,6 +8,7 @@
 | 1.1 | 2026-12-27 | **Teach by correcting** (US8): `AI/Mark/*` labels learn sender and domain rules and sweep existing mail. Schedule set to **11 PM IST** |
 | 1.2 | 2026-12-27 | **Deployable by anyone** (US9): a deployment is three inputs (target, policy, schedule) kept apart from the engine and validated before pushing. **English filters** (US10): translated to Gmail queries at deploy time and run deterministically. The schedule becomes a cron subset with a time zone |
 | 1.3 | 2026-12-27 | **Retention** (US11): opt-in `trashAfterDays` per label (and for quarantine), so filed mail clears itself after a set period. There's a visible `AI/Expiring-Soon` warning first, guardrails are re-checked, and a reply resets the clock |
+| 1.4 | 2026-12-27 | **Backfill** (US12): an optional fourth input `backfill.json` with its own cron and an absolute date range. It applies the same pipeline to old Inbox mail in chunks, using the Message Batches API (half price) by default |
 
 ## Intent
 A human-in-the-loop AI triage tool for the owner's own Gmail accounts:
@@ -29,6 +30,7 @@ It is built as a **portfolio/demo piece** that shows a safe, observable pattern 
   - teaching labels that learn sender and domain rules
   - plain-English filters translated to Gmail queries at deploy time
   - opt-in retention per label: warn, then trash after N days
+  - backfill: old Inbox mail in a fixed date range, on its own schedule, in bulk
 - **Out of scope:**
   - Outlook and IMAP
   - a multi-tenant SaaS, or a hosted service that compiles filters
@@ -37,7 +39,7 @@ It is built as a **portfolio/demo piece** that shows a safe, observable pattern 
   - a web dashboard
   - a Google Sheet log
   - a routine digest email
-  - backlog processing
+  - backfilling mail you already archived or filed (backfill is Inbox-only)
   - `AI/Rescue` teaching anything (use `AI/Mark/Keep` instead)
   - sending correction examples to the LLM as few-shot examples
   - an `AI/Unblock` label (rules are removed by deleting their Script Property, or by teaching the opposite)
@@ -178,6 +180,27 @@ As the owner, I want labels like Promotions and Social, and quarantine itself, t
 9. **Given** dry run, **then** the log shows what would be warned and trashed, but no labels change, nothing is trashed, and no start time is stored.
 10. **Given** a label without `trashAfterDays`, or Needs-Review (which can't have it), **then** its mail is never auto-trashed, however old.
 
+### US12 – Backfill old mail (P2) *(v1.4)*
+As the owner, I want my existing Inbox backlog from the last year sorted and archived the same way new mail is, in bulk and on its own schedule, without slowing or changing the daily run.
+
+```json
+// deployments/<name>/backfill.json
+{ "cron": "0 */2 * * *", "after": "2025-12-27", "before": "2026-12-24", "chunkDays": 7, "maxThreadsPerRun": 300, "llm": "batch" }
+```
+
+**Acceptance scenarios:**
+1. **Given** a `backfill.json`, **when** I deploy and run `setupBackfill()`, **then** its own triggers are installed (handler `runBackfill`, separate from `runScheduled`), `BACKFILL_DRY_RUN=true` is set, and a **preview** runs: up to `previewSize` threads are classified with immediate calls and logged. Nothing changes and no progress is stored.
+2. **Given** `backfillGoLive()`, **then** each backfill run walks the range from `before` back to `after` in `chunkDays` windows. It selects Inbox threads **without `AI/Processed`** whose newest message falls in the window. Each goes through the realtime pipeline: guardrails → learned rules → filters → Claude → the same labels, archive and quarantine rules.
+3. **Given** `"llm": "batch"` (the default, and cheapest), **then** a run files everything deterministic immediately and submits up to `maxThreadsPerRun` of the rest as **one** Message Batch. Later runs poll it. When it has ended, the results are applied after re-reading each thread: a thread now starred, already processed, or no longer in the Inbox is protected or skipped.
+4. **Given** `"llm": "sync"`, **then** threads are classified immediately, chunk by chunk, within the run's time budget.
+5. **Given** the range is finished, **then** the run reports `done` and removes its own triggers. The daily realtime run is unaffected throughout.
+6. **Given** realtime and backfill triggers fire at the same time, **then** they never overlap. Backfill skips if a realtime run holds the lock; realtime waits for backfill and shortens its own time budget accordingly.
+7. **Given** I change `after` or `before` and redeploy, **then** progress restarts from the new `before`. Already-processed threads are skipped, and `setupBackfill()` reinstalls the triggers if the old range had finished.
+8. **Given** I delete `backfill.json` and redeploy, **then** the next realtime run removes the backfill triggers.
+9. **Given** an auth error while submitting a batch, **then** the cursor doesn't move, so nothing is skipped.
+10. **Given** a batch that fails or isn't collected within 26 hours, **then** its threads get `AI/Needs-Review` and are left unprocessed, where I can see them, and the run errors (alert email).
+11. **Given** backfill, **then** it never trashes. Retention (US11) may later trash backfilled mail under a label with `trashAfterDays`, still with its warning first.
+
 ## Functional requirements
 
 ### Triage
@@ -247,6 +270,11 @@ As the owner, I want labels like Promotions and Social, and quarantine itself, t
 - **FR-033** Warning: threads whose newest message is at least `days - warn` days old get `<prefix>Expiring-Soon` (`warn` = min(`warnDays`, `days - 1`)).
 - **FR-034** Trash only if every one of these holds: the newest message is at least `days` old; `Expiring-Soon` was already on the thread when this run read it; at least `warn` days have passed since retention was first seen for that label; guardrails pass; the thread isn't back in the Inbox for an archived label; it wasn't handled earlier in this run; and fewer than `maxPerRun` threads have been trashed by retention this run. The provider re-checks `Expiring-Soon` on the live thread before trashing.
 - **FR-035** Stale warnings are removed each run (from saved, re-filed, rescued or replied-to threads, or when retention is switched off). This is skipped if any candidate list was truncated.
+- **FR-037** `backfill.json` is optional and requires `cron` (the schedule subset, at most 6 triggers), `after` and `before` (real dates, YYYY-MM-DD, `after` < `before`, at most 10 years apart). Dates are local midnight in `schedule.json`'s time zone; `after` is inclusive and `before` exclusive. Optional: `chunkDays` (1–90, default 7), `maxThreadsPerRun` (10–1000, default 300), `llm` (`batch`|`sync`, default `batch`), `previewSize` (1–100, default 25), `timeBudgetSeconds` (30–240, default 180). Realtime and backfill triggers together may not exceed 18. A `before` inside realtime's lookback window gives a warning.
+- **FR-038** Backfill query per chunk: `in:inbox -label:<processed> after:<epoch> before:<epoch>`. Policy filters in backfill are scoped to the chunk's dates instead of the realtime lookback.
+- **FR-039** Progress lives in Script Properties: `QM_BF_RANGE`, `QM_BF_CURSOR`, `QM_BF_PENDING` (batch id, thread ids, submit time), `QM_BF_FAILED` (thread ids not to retry in the current pass), `QM_BF_DONE`, `QM_BF_TOTAL`. A changed range resets them. `resetBackfill()` clears them; `stopBackfill()` removes triggers but keeps progress.
+- **FR-040** Entry points: `setupBackfill`, `runBackfill`, `backfillGoLive`, `backfillGoDry`, `backfillStatus`, `stopBackfill`, `resetBackfill`. Backfill reports use run IDs starting with `bf-`. Errors send the usual alert email. The cost estimate applies the 50% batch discount.
+- **FR-041** The shared pipeline (`core/pipeline.ts`: guardrails, rules, filters, verdict application) is used by both realtime and backfill, so their filing behaviour can't drift apart.
 - **FR-036** Counters: `expiringWarned`, `expired`, `expiringCleared`, `retentionSkipped.<reason>`, plus the cumulative `totalExpired`. Each warned, trashed or saved thread appears in the decision log. `status()` lists the labels that have retention.
 
 ## Key entities
@@ -256,6 +284,7 @@ As the owner, I want labels like Promotions and Social, and quarantine itself, t
 | **Deployment** | `deployments/<name>/`: target + policy + schedule (+ filter lock). One per Gmail account |
 | **Category** | `key`, `label`, optional `description`, `archive`, optional `query` (from `gmailQuery` or a compiled `filter`). Built from `policy.json` |
 | **Schedule** | Cron, time zone, the derived trigger list and a readable description |
+| **Backfill profile** | `backfill.json`: cron, date range, chunking, LLM mode. Progress is stored in Script Properties |
 | **Retention** | Per-label `trashAfterDays`, plus `retention.warnDays` and `maxPerRun`. The start time is stored per label in Script Properties |
 | **Filter lock** | English filter → Gmail query, explanation, model, time. Generated and reviewable |
 | **Learned rule** | A (sender or domain) → (category or Keep) pair, stored as a Script Property |
@@ -269,6 +298,7 @@ As the owner, I want labels like Promotions and Social, and quarantine itself, t
 | SC-2 | Junk precision | ≥ 95% | `1 - rescued/quarantined` over all time. `quarantined` counts automatic decisions (Claude and learned rules). Mail the owner taught (`taught`) is excluded |
 | SC-3 | Inbox reduction | ≥ 50% | `archived/scanned`, logged per run |
 | SC-4 | Cost and runtime | < $1/month per account; < 6 min per run | Token usage logged per run; the time budget. Rule hits skip Claude and lower the cost |
+| SC-8 | Backfill cost | About half of realtime per thread (Batches API) | `estCostUsd` per backfill run (50% applied); a year of ~10k threads costs about $1 at Haiku 5.5 prices |
 | SC-6 | Deployable by anyone | Clone → dry run with only the three files, an API key and `setup()` | Following the README quickstart on a new account. No edits under `src/` |
 | SC-7 | Config errors caught early | 100% of invalid inputs are rejected before `clasp push` | Validator unit tests. `deploy` always validates first |
 | SC-5 | Teach once | A taught sender never needs teaching again | After a sender is taught, none of their later mail lands in Needs-Review or the wrong category (seen in `rule.<Category>` hits and decision logs) |
@@ -282,6 +312,9 @@ As the owner, I want labels like Promotions and Social, and quarantine itself, t
 - **A translated filter that's too broad:** it files mail the English didn't mean. Mitigations: the query is shown at deploy, `previewFilters()`, dry run, guardrails first, and `AI/Mark/*` corrections beat filters. A filter can quarantine only if it's on Junk, and even then never trash.
 - **The model guesses a company's sending domain wrong:** the filter just matches less, and that mail falls through to the model. Fix it by editing the English or switching to `gmailQuery`.
 - **A schedule changed but the old trigger never fires** (e.g. the script was disabled): run `setup()`.
+- **Backfill and Gmail's `after:`/`before:`:** these match a thread if any message falls in the window, so a long thread can appear in several chunks. It's processed once, because it gains `AI/Processed`.
+- **Threads with a newer message than the range:** these are realtime's (they reappear in the Inbox with new mail). Backfill can still pick one up if an older message is in range and it's unprocessed. That's harmless: it's processed exactly once by whichever run reaches it first.
+- **Large backlogs and quotas:** Gmail and UrlFetch quotas are per Google account and shared with realtime. `maxThreadsPerRun` and the cron pace backfill; at the defaults, about 3,600 threads a day.
 - **Retention and Gmail's own clock:** `older_than` in Gmail matches any message in the thread, so the engine re-checks the newest message itself. A thread is never trashed because an *old* message in it is old.
 - **Changing `trashAfterDays`:** the start time isn't reset. Shortening it can trash warned mail sooner, but never without the warning.
 - **Weekly or less frequent schedules:** the warning lasts at least until the next run, so it can be longer than `warnDays` but never shorter.
@@ -304,4 +337,5 @@ As the owner, I want labels like Promotions and Social, and quarantine itself, t
 - **Q:** What must someone who clones the repo provide? **A:** Three things: scriptId, labels with definitions, and the schedule. Everything else has engine defaults. *(v1.2)*
 - **Q:** Should the deterministic rules be Gmail syntax or structured fields? **A:** Both. Plain English is translated into a Gmail search query at setup (deploy) time so runs stay deterministic and cheap, and a raw `gmailQuery` is accepted too. *(v1.2)*
 - **Q:** File layout? **A:** Three files per deployment, scaffolded by `npm run new`, with a JSON Schema for each. *(v1.2)*
+- **Q:** Backfill: same script or a separate one? **A:** Same script, its own profile and triggers, sharing learned rules and labels. Inbox only. Absolute dates. The cheapest LLM option, which is the Message Batches API. *(v1.4)*
 - **Q:** Can archived labels clear themselves after a while? **A:** Yes, opt-in per label (and for quarantine) with `trashAfterDays`. Guardrails are re-checked at trash time, a reply resets the clock, and a visible `AI/Expiring-Soon` warning period comes first. The constitution was amended to 1.3.0 for this. *(v1.3)*

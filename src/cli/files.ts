@@ -6,7 +6,7 @@ import { FilterLock, LOCK_FILE } from "../config/filterCompiler";
 /** Where deployments live: deployments/<name>/{target,policy,schedule}.json */
 export const DEPLOYMENTS_DIR = "deployments";
 export const EXAMPLE = "example";
-export const FILES = { target: "target.json", policy: "policy.json", schedule: "schedule.json" } as const;
+export const FILES = { target: "target.json", policy: "policy.json", schedule: "schedule.json", backfill: "backfill.json" } as const;
 export const NAME = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
 
 export class CliError extends Error {}
@@ -59,6 +59,7 @@ export function readDeployment(name: string): DeploymentFiles {
     policy: readJson(join(dir, FILES.policy), true),
     schedule: readJson(join(dir, FILES.schedule), true),
     lock: readJson(join(dir, LOCK_FILE), false),
+    backfill: readJson(join(dir, FILES.backfill), false),
   };
 }
 

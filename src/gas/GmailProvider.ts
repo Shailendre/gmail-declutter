@@ -1,6 +1,7 @@
 import { LabelReport, MailProvider } from "../core/provider/MailProvider";
 import { ThreadSummary } from "../core/types";
 import { parseEmailAddress } from "../core/extract";
+import { labelTerm } from "../core/filters";
 
 type Thread = GoogleAppsScript.Gmail.GmailThread;
 type Label = GoogleAppsScript.Gmail.GmailLabel;
@@ -64,7 +65,7 @@ export class GmailProvider implements MailProvider {
   }
 
   private static q(label: string) {
-    return label.replace(/[\/ ]/g, "-");
+    return labelTerm(label);
   }
 
   ensureLabels(names: string[]): LabelReport {
@@ -133,6 +134,19 @@ export class GmailProvider implements MailProvider {
 
   countThreads(query: string, cap: number): number {
     return GmailApp.search(query, 0, cap).length;
+  }
+
+  searchThreads(query: string, limit: number): ThreadSummary[] {
+    return this.search(query, limit);
+  }
+
+  getThreads(ids: string[]): ThreadSummary[] {
+    const out: ThreadSummary[] = [];
+    for (const id of ids) {
+      const t = GmailApp.getThreadById(id);
+      if (t) out.push(this.summarize(t));
+    }
+    return out;
   }
 
   searchThreadIds(query: string, limit: number): string[] {

@@ -41,6 +41,8 @@ Then, in the Apps Script editor (the deploy prints the link):
 2. Run **`setup()`** and grant the permissions. It creates the labels, installs your schedule's triggers, and does a **dry run**.
 3. Read the log under **Executions**. If you used filters, run **`previewFilters()`** too. When the decisions look right, run **`goLive()`**.
 
+**Got a big old Inbox?** Add the optional fourth file, `backfill.json` (see [Backfill](#4-optional-backfilljson-sort-your-old-inbox)), to sort past mail in bulk on its own schedule.
+
 For more Gmail accounts, add more deployments (`npm run new -- work`) and repeat. Each one is independent.
 
 **Changing things later:** edit a file and run `npm run deploy` again. Label and policy changes take effect on the next run. A new schedule is picked up by the next scheduled run, or right away if you run `setup()`.
@@ -163,7 +165,20 @@ Apps Script has clock triggers, not real cron, so the cron is limited to what th
 - Google fires each trigger within about 15 minutes of the requested time.
 - `timeZone` is any IANA zone: `Asia/Kolkata`, `Europe/London`, `America/New_York`.
 
-### Daily use
+### 4. Optional: `backfill.json`: sort your old Inbox
+The daily run only looks at recent mail. To process the backlog already sitting in your Inbox, add:
+```json
+{ "cron": "0 */2 * * *", "after": "2025-12-27", "before": "2026-12-24", "llm": "batch" }
+```
+- **Same process as realtime:** guardrails → learned rules → your filters → Claude, with the same labels, archiving and quarantine. It never trashes anything.
+- **Scope:** only threads **still in your Inbox** without `AI/Processed`, whose newest message falls between `after` (inclusive) and `before` (exclusive). Dates are read in `schedule.json`'s time zone. Mail you've archived or filed is left alone.
+- **Runs independently:** it has its own triggers (`runBackfill`) on its own cron, and it never runs at the same time as the daily run. It walks the range newest to oldest in `chunkDays` windows (default 7), up to `maxThreadsPerRun` (default 300) threads a run, then removes its own triggers when it's done.
+- **Cheapest by default:** `"llm": "batch"` uses the Message Batches API at half price. Each run submits one batch and applies it on a later run, usually within an hour. Batch results stay retrievable from Anthropic for up to 29 days; use `"llm": "sync"` to classify immediately instead.
+- **Starting it:** after deploying, run **`setupBackfill()`**. It installs the triggers and does a **dry-run preview** of 25 threads (`previewSize`). When it looks right, run **`backfillGoLive()`**. This switch is separate from `goLive()`.
+- **Other controls:** `backfillStatus()` shows the cursor, any pending batch and progress. `stopBackfill()` pauses; `setupBackfill()` resumes. `resetBackfill()` starts over. Changing the dates and redeploying restarts from the new range.
+- **Combining with retention:** if a label has `trashAfterDays`, old mail backfilled into it will soon get `AI/Expiring-Soon` and later go to Trash. That still follows the warning rules, but think about it before backfilling a year of Promotions.
+
+## Daily use
 **Review quarantine** in `AI/To-Be-Reviewed-Junk`:
 - Add **`AI/Approve-Delete`** to move the mail to Trash on the next run.
 - Add **`AI/Rescue`** to put it back in the Inbox, unread. This is a one-off and teaches nothing.
@@ -190,6 +205,9 @@ Apps Script has clock triggers, not real cron, so the cron is limited to what th
 | `setup()` | Creates labels, installs the triggers from `schedule.json`, runs a first dry run |
 | `runScheduled()` | One triage run (what the triggers call). It also applies a changed schedule after a redeploy |
 | `previewFilters()` | Shows what each filter matches in the last 30 days of Inbox mail. Changes nothing |
+| `setupBackfill()` · `runBackfill()` | Installs backfill triggers and previews · one backfill step (what its triggers call) |
+| `backfillGoLive()` / `backfillGoDry()` · `backfillStatus()` | Backfill dry-run switch · progress, pending batch, done |
+| `stopBackfill()` · `resetBackfill()` | Pause (progress kept) · start the range over |
 | (retention) | Runs automatically as part of each run for labels with `trashAfterDays`. `status()` lists them along with `totalExpired` |
 | `goLive()` / `goDry()` | Turns dry run off or on |
 | `status()` | Shows dry-run state, key presence, last run, cumulative counters, rule count, schedule and triggers |
@@ -216,7 +234,7 @@ Each run logs a JSON summary to the execution log, followed by one line per deci
 
 ## Project layout
 ```
-deployments/example/     the three input files (template for `npm run new`)
+deployments/example/     the three input files (template for `npm run new`) + an example backfill.json
 deployments/<name>/      your deployments (gitignored) + generated filters.lock.json
 schema/                  JSON Schemas for the three files
 src/core/                the engine: pure, no personal values, no Apps Script globals

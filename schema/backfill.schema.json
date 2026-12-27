@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QuarantineMail backfill (optional 4th input)",
+  "description": "Classify OLD Inbox mail in a fixed date range on its own schedule, independent of schedule.json. Same pipeline as realtime: guardrails, learned rules, filters, then Claude. Never trashes. Removes its own triggers when the range is done.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "cron",
+    "after",
+    "before"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "$comment": {
+      "type": "string"
+    },
+    "cron": {
+      "type": "string",
+      "description": "Same cron subset as schedule.json (at most 6 triggers). Read in schedule.json's time zone.",
+      "examples": [
+        "0 */2 * * *",
+        "0 1,4 * * *",
+        "@hourly"
+      ]
+    },
+    "after": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "description": "First day included (YYYY-MM-DD, local midnight)."
+    },
+    "before": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "description": "First day NOT included (YYYY-MM-DD). Keep it a few days before today; recent mail is realtime's job."
+    },
+    "chunkDays": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 90,
+      "default": 7,
+      "description": "The range is walked newest to oldest in windows of this many days."
+    },
+    "maxThreadsPerRun": {
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 1000,
+      "default": 300
+    },
+    "llm": {
+      "enum": [
+        "batch",
+        "sync"
+      ],
+      "default": "batch",
+      "description": "batch: Message Batches API at half price, results applied on a later run (usually within an hour, at most 24h). sync: immediate calls like realtime."
+    },
+    "previewSize": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "default": 25,
+      "description": "Threads classified in a dry-run preview."
+    },
+    "timeBudgetSeconds": {
+      "type": "integer",
+      "minimum": 30,
+      "maximum": 240,
+      "default": 180
+    }
+  }
+}

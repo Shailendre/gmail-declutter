@@ -102,7 +102,7 @@ describe("input 2: policy.json", () => {
     });
     expect(llmCategories(c).map((x) => x.key)).not.toContain("OTP");
     expect((verdictSchema(c).properties.category as any).enum).not.toContain("OTP");
-    expect(JSON.parse(buildRequest(c, "k", "x").payload).system).not.toMatch(/OTP/);
+    expect(JSON.parse(buildRequest(c, "k", "x").payload!).system).not.toMatch(/OTP/);
   });
   it("rejects Gmail queries that fight the engine's scope", () => {
     expect(checkGmailQuery("from:(swiggy.in OR zomato.com) subject:(order)")).toBeNull();

@@ -5,9 +5,10 @@ import { buildLlmInput } from "./extract";
 import { matchFilters } from "./filters";
 import { checkProtection } from "./guardrails";
 import { planRetention, SINCE_PREFIX } from "./retention";
+import { applyResult, createPipeline, makeRunId, newReport, routeDeterministic } from "./pipeline";
 import { ensureAndVerifyLabels } from "./labels";
-import { Decision, planForCategory, planForError, planForKeep, planForProtected, planForVerdict } from "./policy";
-import { isKept, lookupRule, Rules, rulesFromProperties, SENDER_PREFIX, DOMAIN_PREFIX } from "./rules";
+import { Decision, planForCategory, planForError, planForKeep } from "./policy";
+import { SENDER_PREFIX, DOMAIN_PREFIX } from "./rules";
 import { applyRuleChange, collectTeachItems, markLabels, ruleFor } from "./teach";
 import { MailProvider } from "./provider/MailProvider";
 import { JUNK, NEEDS_REVIEW, Op, QMConfig, RunReport, ThreadSummary, categoryByKey } from "./types";
@@ -37,16 +38,13 @@ export const STATE_KEYS = {
 };
 
 /** List prices (USD per 1M tokens) used only for the logged cost estimate. */
-const PRICES: Record<string, { in: number; out: number }> = {
+export const PRICES: Record<string, { in: number; out: number }> = {
   "claude-haiku-5-5": { in: 0.1, out: 0.5 },
   "claude-sonnet-5-5": { in: 2, out: 10 },
   "claude-opus-5-5": { in: 4, out: 20 },
 };
 
-export function makeRunId(nowMs: number, rand: () => number = Math.random): string {
-  const stamp = new Date(nowMs).toISOString().replace(/[-:T]/g, "").slice(0, 14);
-  return `qm-${stamp}-${Math.floor(rand() * 0xffff).toString(16).padStart(4, "0")}`;
-}
+export { makeRunId };
 
 function inc(counters: Record<string, number>, key: string, by = 1) {
   counters[key] = (counters[key] ?? 0) + by;
@@ -55,41 +53,12 @@ function inc(counters: Record<string, number>, key: string, by = 1) {
 export function runTriage(deps: RunDeps): RunReport {
   const { provider, config: c, dryRun, state } = deps;
   const started = deps.now();
-  const report: RunReport = {
-    runId: makeRunId(started),
-    dryRun,
-    startedAt: new Date(started).toISOString(),
-    durationMs: 0,
-    counters: {},
-    metrics: {},
-    warnings: [],
-    errors: [],
-    decisions: [],
-  };
+  const report: RunReport = newReport(started, dryRun);
+  const ctx = createPipeline(provider, c, dryRun, state, report);
   const counters = report.counters;
-  const errorSet = new Set<string>();
-  const addError = (msg: string) => {
-    if (!errorSet.has(msg)) {
-      errorSet.add(msg);
-      report.errors.push(msg);
-    }
-  };
+  const addError = ctx.addError;
+  const apply = ctx.apply;
   const outOfTime = () => deps.now() - started > c.timeBudgetMs;
-
-  const apply = (t: ThreadSummary, d: Decision) => {
-    const res = executeOps(provider, d.ops, dryRun);
-    for (const f of res.failures) addError(`op ${describeOp(f.op)} failed on ${f.op.threadId}: ${f.message}`);
-    report.decisions.push({
-      threadId: t.id,
-      from: t.fromEmail,
-      subject: t.subject.slice(0, 80),
-      outcome: d.category,
-      detail: `${d.why} | ${d.ops.map(describeOp).join(" ") || "no-op"}`,
-    });
-    inc(counters, `category.${d.category}`);
-    if (d.ops.some((o) => o.type === "archive")) inc(counters, "archived");
-    return res;
-  };
 
   // 1. Labels: create if missing, then verify (Constitution V).
   const labelReport = ensureAndVerifyLabels(provider, c);
@@ -107,21 +76,9 @@ export function runTriage(deps: RunDeps): RunReport {
   counters.rescued = actionPlan.rescued.length;
   for (const id of actionPlan.conflicts) report.warnings.push(`thread ${id} had Rescue and Approve-Delete; rescued`);
 
-  // Guardrail context (shared by teaching sweeps and triage).
-  let rules: Rules = rulesFromProperties(state.getAll());
-  let contacts: Set<string> | null = null;
-  if (c.useContacts) {
-    contacts = provider.loadContactEmails();
-    if (!contacts) report.warnings.push("contacts unavailable (enable the People advanced service); contact guardrail skipped");
-  }
-  const repliedCache = new Map<string, boolean>();
-  const hasRepliedTo = (email: string) => {
-    if (!repliedCache.has(email)) repliedCache.set(email, provider.hasRepliedTo(email));
-    return repliedCache.get(email)!;
-  };
-  const guardCtx = () => ({ contacts, hasRepliedTo, isKept: (e: string) => isKept(rules, e) });
+  const guardCtx = () => ctx.guard();
   const handled = new Set<string>();
-  const junkLabel = categoryByKey(c, JUNK)!.label;
+  const junkLabel = ctx.junkLabel;
 
   // 3. Teaching labels: explicit human corrections -> learned rules + sweep (HITL feedback).
   const marks = markLabels(c);
@@ -132,7 +89,7 @@ export function runTriage(deps: RunDeps): RunReport {
     const t = item.thread;
     if (item.conflict) report.warnings.push(`thread ${t.id} had several AI/Mark labels; applied the safest`);
     const removeMarks: Op[] = item.markLabelsOnThread.map((label) => ({ type: "removeLabel", threadId: t.id, label }));
-    const { change, warning } = ruleFor(item, rules);
+    const { change, warning } = ruleFor(item, ctx.rules);
     if (warning) report.warnings.push(warning);
     const ruleText = change ? `${change.type} ${change.key} -> ${change.value}` : "no rule";
 
@@ -152,7 +109,7 @@ export function runTriage(deps: RunDeps): RunReport {
     if (res.failures.length === 0) inc(counters, "taught");
 
     if (!change) continue;
-    rules = applyRuleChange(rules, change);
+    ctx.rules = applyRuleChange(ctx.rules, change);
     inc(counters, "rulesLearned");
     if (!dryRun) state.set((change.type === "sender" ? SENDER_PREFIX : DOMAIN_PREFIX) + change.key, change.value);
     if (change.replaced && change.replaced !== change.value) {
@@ -197,33 +154,7 @@ export function runTriage(deps: RunDeps): RunReport {
   const filterHits = matchFilters(provider, c, new Set(candidates.map((t) => t.id)), (key, msg) =>
     addError(`policy filter for ${key} failed (check its gmailQuery / filter): ${msg}`),
   );
-  const toClassify: ThreadSummary[] = [];
-  for (const t of candidates) {
-    if (outOfTime()) break;
-    const reason = checkProtection(t, c, guardCtx());
-    const rule = reason ? null : lookupRule(rules, t.fromEmail);
-    const filterKey = reason || rule ? undefined : filterHits.get(t.id);
-    let d: Decision | null = null;
-    if (reason) {
-      apply(t, planForProtected(t, c, reason));
-      inc(counters, `protected.${reason}`);
-    } else if (rule && categoryByKey(c, rule.category)) {
-      d = planForCategory(t, rule.category, c, `rule: ${rule.source} -> ${rule.category}`);
-      inc(counters, `rule.${rule.category}`);
-    } else if (filterKey) {
-      const src = categoryByKey(c, filterKey)!.querySource === "filter" ? "english filter" : "gmailQuery";
-      d = planForCategory(t, filterKey, c, `policy filter (${src}) -> ${filterKey}`);
-      inc(counters, `filter.${filterKey}`);
-    } else {
-      toClassify.push(t);
-    }
-    if (d) {
-      const res = apply(t, d);
-      if (d.category === JUNK && !t.labels.includes(junkLabel) && res.failures.length === 0) {
-        inc(counters, "quarantined");
-      }
-    }
-  }
+  const toClassify = routeDeterministic(ctx, candidates, filterHits, outOfTime);
 
   // 6. Classify the rest with Claude in parallel batches, then apply policy.
   let fatal: string | null = null;
@@ -251,18 +182,9 @@ export function runTriage(deps: RunDeps): RunReport {
       if (r.ok) {
         inputTokens += r.inputTokens;
         outputTokens += r.outputTokens;
-        const d = planForVerdict(t, r.verdict, c);
-        const res = apply(t, d);
-        if (d.category === JUNK && !t.labels.includes(junkLabel) && res.failures.length === 0) {
-          inc(counters, "quarantined");
-        }
-      } else {
-        const e = r.error;
-        const msg = `Claude API ${e.kind}${e.status ? ` (HTTP ${e.status})` : ""}: ${e.message}`;
-        addError(msg);
-        inc(counters, "classifierErrors");
-        apply(t, planForError(t, c, msg));
-        if (isFatal(e)) fatal = msg;
+      }
+      if (!applyResult(ctx, t, r) && !r.ok && isFatal(r.error)) {
+        fatal = `Claude API ${r.error.kind}${r.error.status ? ` (HTTP ${r.error.status})` : ""}: ${r.error.message}`;
       }
     });
   }
@@ -325,7 +247,7 @@ export function runTriage(deps: RunDeps): RunReport {
   report.metrics.totalExpired = totalE;
   report.metrics.junkPrecisionPct = totalQ ? Math.round((1 - totalR / totalQ) * 1000) / 10 : "n/a";
 
-  report.metrics.learnedRules = Object.keys(rules.senders).length + Object.keys(rules.domains).length;
+  report.metrics.learnedRules = Object.keys(ctx.rules.senders).length + Object.keys(ctx.rules.domains).length;
   report.durationMs = deps.now() - started;
   return report;
 }

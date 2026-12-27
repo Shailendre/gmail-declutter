@@ -63,7 +63,7 @@ describe("extract", () => {
 describe("classifier", () => {
   it("builds a structured-output request with the category enum", () => {
     const req = buildRequest(c, "k", "email");
-    const body = JSON.parse(req.payload);
+    const body = JSON.parse(req.payload!);
     expect(req.headers["x-api-key"]).toBe("k");
     expect(body.model).toBe("claude-haiku-5-5");
     expect(body.output_config.format.type).toBe("json_schema");

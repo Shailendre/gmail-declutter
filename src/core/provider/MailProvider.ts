@@ -27,6 +27,10 @@ export interface MailProvider {
   countThreads(query: string, cap: number): number;
   /** Thread ids matching a Gmail search query (policy filters). */
   searchThreadIds(query: string, limit: number): string[];
+  /** Thread summaries matching a Gmail search query (backfill chunks). */
+  searchThreads(query: string, limit: number): ThreadSummary[];
+  /** Fresh summaries for known thread ids; missing threads are left out. */
+  getThreads(ids: string[]): ThreadSummary[];
   /**
    * Threads from a sender (exact address) or a domain (incl. subdomains) that are
    * still in the Inbox or carry `orLabel`. Used to sweep existing mail when a rule is learned.

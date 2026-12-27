@@ -1,4 +1,5 @@
 import { validateConfig } from "../config/policy";
+import type { BackfillProfile } from "../config/backfill";
 import type { Schedule } from "../config/schedule";
 import { QMConfig } from "../core/types";
 
@@ -9,6 +10,7 @@ import { QMConfig } from "../core/types";
  */
 declare const __QM_CONFIG__: QMConfig | undefined;
 declare const __QM_SCHEDULE__: Schedule | undefined;
+declare const __QM_BACKFILL__: BackfillProfile | null | undefined;
 
 export function loadConfig(): QMConfig {
   if (typeof __QM_CONFIG__ === "undefined") {
@@ -24,4 +26,9 @@ export function loadSchedule(): Schedule {
     throw new Error("No schedule baked into this bundle. Build with: npm run deploy -- <deployment>");
   }
   return __QM_SCHEDULE__;
+}
+
+/** The backfill profile, or null when the deployment has no backfill.json. */
+export function loadBackfill(): BackfillProfile | null {
+  return typeof __QM_BACKFILL__ === "undefined" ? null : __QM_BACKFILL__;
 }

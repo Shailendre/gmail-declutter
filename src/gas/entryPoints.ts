@@ -8,4 +8,11 @@ export const ENTRY_POINTS = [
   "status",
   "listRules",
   "previewFilters",
+  "runBackfill",
+  "setupBackfill",
+  "backfillGoLive",
+  "backfillGoDry",
+  "backfillStatus",
+  "stopBackfill",
+  "resetBackfill",
 ];

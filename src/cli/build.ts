@@ -31,6 +31,7 @@ export async function buildBundle(d: ResolvedDeployment): Promise<string> {
     define: {
       __QM_CONFIG__: JSON.stringify(d.config),
       __QM_SCHEDULE__: JSON.stringify(d.schedule),
+      __QM_BACKFILL__: JSON.stringify(d.backfill),
     },
     footer: { js: footer },
     logLevel: "warning",

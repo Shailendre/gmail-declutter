@@ -5,9 +5,9 @@ export const ANTHROPIC_VERSION = "2026-10-21";
 
 export interface HttpRequest {
   url: string;
-  method: "post";
+  method: "post" | "get";
   headers: Record<string, string>;
-  payload: string;
+  payload?: string;
 }
 export interface HttpResponse {
   status: number;
@@ -44,8 +44,13 @@ export function verdictSchema(c: QMConfig) {
   };
 }
 
-export function buildRequest(c: QMConfig, apiKey: string, emailText: string): HttpRequest {
-  const body = {
+export function apiHeaders(apiKey: string): Record<string, string> {
+  return { "x-api-key": apiKey, "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json" };
+}
+
+/** The Messages API body for one email (also used as a batch request's params). */
+export function buildRequestBody(c: QMConfig, emailText: string) {
+  return {
     model: c.model,
     max_tokens: c.maxTokens,
     system: buildSystemPrompt(c),
@@ -55,19 +60,13 @@ export function buildRequest(c: QMConfig, apiKey: string, emailText: string): Ht
     },
     messages: [{ role: "user", content: `<email>\n${emailText}\n</email>` }],
   };
-  return {
-    url: ANTHROPIC_URL,
-    method: "post",
-    headers: {
-      "x-api-key": apiKey,
-      "anthropic-version": ANTHROPIC_VERSION,
-      "content-type": "application/json",
-    },
-    payload: JSON.stringify(body),
-  };
 }
 
-function errorForStatus(status: number, body: string): ClassifierError {
+export function buildRequest(c: QMConfig, apiKey: string, emailText: string): HttpRequest {
+  return { url: ANTHROPIC_URL, method: "post", headers: apiHeaders(apiKey), payload: JSON.stringify(buildRequestBody(c, emailText)) };
+}
+
+export function errorForStatus(status: number, body: string): ClassifierError {
   let message = body.slice(0, 300);
   try {
     const parsed = JSON.parse(body);

@@ -1,4 +1,4 @@
-# Tasks: QuarantineMail v1.3
+# Tasks: QuarantineMail v1.4
 
 `[P]` means the task can run in parallel with the others in its phase. `[x]` means done.
 
@@ -66,8 +66,19 @@
 - [x] T046 Tests: `tests/retention.test.ts`
 - [ ] T047 Manual: set `"trashAfterDays"` on Promotions in a dry run and check the `expiringWarned` decisions; go live and check `AI/Expiring-Soon` appears; after `warnDays`, check Trash and `totalExpired`
 
+## Phase 6f – Backfill (US12)
+- [x] T049 Constitution 1.4.0 (own commit)
+- [x] T050 `core/pipeline.ts`: realtime refactored onto the shared pipeline (no behaviour change; all earlier tests pass)
+- [x] T051 `core/batches.ts` and `core/backfill.ts` (cursor, chunks, batch lifecycle, preview, reset, done)
+- [x] T052 `config/backfill.ts`, optional `backfill.json` in deployments, schema, example, CLI validate/build, trigger budget
+- [x] T053 Apps Script: per-handler triggers, script lock, `runBackfill`, `setupBackfill`, `backfillGoLive/GoDry/Status`, `stopBackfill`, `resetBackfill`
+- [x] T054 Tests: `tests/backfill.test.ts` and the Batches API fake
+- [ ] T055 Manual: add `backfill.json`, deploy, run `setupBackfill()` and review the preview; `backfillGoLive()`; after the first runs, check `backfillStatus()` (pending batch, then the cursor moving) and the labelled and archived old mail
+- [ ] T056 Manual: let realtime and backfill fire in the same hour and confirm one waits for the other (log)
+
 ## Phase 7 – Docs
 - [x] T021 `README.md`: pitch, pipeline diagram, per-account setup
 - [x] T029 Specs updated for v1.1: spec (US8, FR-009–FR-019, SC-5, edge cases), plan (run order, modules, risks, test map), constitution amended to 1.1.0, README daily use
+- [x] T057 Specs updated for v1.4: spec (US12, FR-037–FR-041, SC-8, edge cases), plan (backfill flow, modules, cost, risks, tests), README backfill section
 - [x] T048 Specs updated for v1.3: spec (US11, FR-031–FR-036, SC-1), plan (run order, modules, risks, tests), README retention section
 - [x] T042 Specs updated for v1.2: constitution 1.2.0 (II, IV, new VII), spec (US9, US10, FR-021–FR-030, SC-6, SC-7), plan (layering, modules, compliance, test map), README quickstart for anyone

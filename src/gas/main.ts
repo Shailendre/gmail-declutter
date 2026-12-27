@@ -12,9 +12,18 @@ import { requiredLabels } from "../core/labels";
 import { makeRunId, runTriage, STATE_KEYS, StateStore } from "../core/run";
 import { rulesFromProperties } from "../core/rules";
 import { RunReport } from "../core/types";
-import { loadConfig, loadSchedule } from "./deployment";
+import { BF_KEYS, runBackfillStep } from "../core/backfill";
+import { loadBackfill, loadConfig, loadSchedule } from "./deployment";
 import { GmailProvider } from "./GmailProvider";
-import { HANDLER, installTriggers, syncTriggersIfChanged } from "./triggers";
+import {
+  BACKFILL_HANDLER,
+  HANDLER,
+  hasTriggers,
+  installTriggers,
+  removeTriggers,
+  syncTriggersIfChanged,
+  withScriptLock,
+} from "./triggers";
 
 
 const props = () => PropertiesService.getScriptProperties();
@@ -33,7 +42,7 @@ const http: HttpBatchClient = (reqs) =>
       url: r.url,
       method: r.method,
       headers: r.headers,
-      payload: r.payload,
+      ...(r.payload !== undefined ? { payload: r.payload } : {}),
       muteHttpExceptions: true,
     })),
   ).map((res) => ({ status: res.getResponseCode(), body: res.getContentText() }));
@@ -52,28 +61,16 @@ function logReport(report: RunReport) {
   for (const d of decisions) console.log(`[${report.runId}] ${d.outcome.padEnd(12)} ${d.from} | ${d.subject} | ${d.detail}`);
 }
 
-/** Called by the clock triggers installed from schedule.json. */
-export function runScheduled(): RunReport | null {
+function alertOnErrors(report: RunReport) {
+  if (!shouldAlert(report)) return;
+  const { subject, body } = formatAlert(report);
+  MailApp.sendEmail(owner(), subject, body);
+}
+
+function withFatalAlert<T>(fn: () => T): T {
   const fallbackId = makeRunId(Date.now());
   try {
-    if (syncTriggersIfChanged(loadSchedule())) {
-      console.log(`schedule changed in the last deploy; triggers now: ${loadSchedule().description}`);
-    }
-    const report = runTriage({
-      provider: new GmailProvider(),
-      config: loadConfig(),
-      dryRun: isDryRun(),
-      apiKey: props().getProperty("ANTHROPIC_API_KEY"),
-      http,
-      state,
-      now: () => Date.now(),
-    });
-    logReport(report);
-    if (shouldAlert(report)) {
-      const { subject, body } = formatAlert(report);
-      MailApp.sendEmail(owner(), subject, body);
-    }
-    return report;
+    return fn();
   } catch (e) {
     console.error(String(e));
     const { subject, body } = formatFatalAlert(fallbackId, e);
@@ -84,6 +81,138 @@ export function runScheduled(): RunReport | null {
     }
     throw e;
   }
+}
+
+/** Called by the clock triggers installed from schedule.json (the realtime profile). */
+export function runScheduled(): RunReport | null {
+  return withFatalAlert(() => {
+    if (syncTriggersIfChanged(loadSchedule())) {
+      console.log(`schedule changed in the last deploy; triggers now: ${loadSchedule().description}`);
+    }
+    if (!loadBackfill() && hasTriggers(BACKFILL_HANDLER)) {
+      console.log(`backfill.json was removed; removed ${removeTriggers(BACKFILL_HANDLER)} backfill trigger(s)`);
+    }
+    const config = loadConfig();
+    // Wait for a backfill run to finish rather than run alongside it.
+    const run = (waitedMs: number) =>
+      runTriage({
+        provider: new GmailProvider(),
+        config: { ...config, timeBudgetMs: Math.max(60_000, config.timeBudgetMs - waitedMs) },
+        dryRun: isDryRun(),
+        apiKey: props().getProperty("ANTHROPIC_API_KEY"),
+        http,
+        state,
+        now: () => Date.now(),
+      });
+    let report = withScriptLock(250_000, run);
+    if (!report) {
+      console.warn("could not get the script lock in time; running anyway");
+      report = run(250_000);
+    }
+    logReport(report);
+    alertOnErrors(report);
+    return report;
+  });
+}
+
+// ---------------------------------------------------------------- backfill
+
+function isBackfillDryRun(): boolean {
+  return props().getProperty("BACKFILL_DRY_RUN") !== "false";
+}
+
+/** Called by the clock triggers installed from backfill.json. */
+export function runBackfill(): RunReport | null {
+  return withFatalAlert(() => {
+    const bf = loadBackfill();
+    if (!bf) {
+      removeTriggers(BACKFILL_HANDLER);
+      console.log("This deployment has no backfill.json; backfill triggers removed.");
+      return null;
+    }
+    const report = withScriptLock(5_000, () =>
+      runBackfillStep({
+        provider: new GmailProvider(),
+        config: loadConfig(),
+        backfill: bf,
+        dryRun: isBackfillDryRun(),
+        apiKey: props().getProperty("ANTHROPIC_API_KEY"),
+        http,
+        state,
+        now: () => Date.now(),
+      }),
+    );
+    if (!report) {
+      console.log("A realtime run is in progress; this backfill run is skipped.");
+      return null;
+    }
+    logReport(report);
+    alertOnErrors(report);
+    if (report.done) {
+      removeTriggers(BACKFILL_HANDLER);
+      console.log(`Backfill ${bf.after} to ${bf.before} is complete; its triggers were removed. Edit backfill.json and run setupBackfill() for another range.`);
+    } else if (!report.dryRun && syncTriggersIfChanged(bf, BACKFILL_HANDLER)) {
+      console.log(`backfill schedule changed in the last deploy; triggers now: ${bf.description}`);
+    }
+    return report;
+  });
+}
+
+/** One-time per backfill range: dry-run default, triggers, and a dry-run preview. */
+export function setupBackfill(): void {
+  const bf = loadBackfill();
+  if (!bf) {
+    console.log("No backfill.json in this deployment. Add deployments/<name>/backfill.json and deploy again.");
+    return;
+  }
+  const p = props();
+  if (p.getProperty("BACKFILL_DRY_RUN") === null) p.setProperty("BACKFILL_DRY_RUN", "true");
+  if (p.getProperty(BF_KEYS.range) !== `${bf.after}..${bf.before}`) p.deleteProperty(BF_KEYS.done);
+  installTriggers(bf, BACKFILL_HANDLER);
+  console.log(`backfill ${bf.after} to ${bf.before}: triggers installed (${bf.triggers.length}), ${bf.description}`);
+  console.log(`BACKFILL_DRY_RUN=${isBackfillDryRun()}. Running a preview now...`);
+  runBackfill();
+  console.log("Review the preview above. When happy, run backfillGoLive().");
+}
+
+export function backfillGoLive(): void {
+  props().setProperty("BACKFILL_DRY_RUN", "false");
+  console.log("BACKFILL_DRY_RUN=false. Scheduled backfill runs will now file old Inbox mail.");
+}
+
+export function backfillGoDry(): void {
+  props().setProperty("BACKFILL_DRY_RUN", "true");
+  console.log("BACKFILL_DRY_RUN=true. Backfill runs only preview.");
+}
+
+/** Pauses the backfill (progress is kept). setupBackfill() resumes it. */
+export function stopBackfill(): void {
+  console.log(`removed ${removeTriggers(BACKFILL_HANDLER)} backfill trigger(s); progress kept. setupBackfill() resumes.`);
+}
+
+/** Starts the range over from its newest end (already-processed mail is still skipped). */
+export function resetBackfill(): void {
+  const p = props();
+  for (const k of [BF_KEYS.range, BF_KEYS.cursor, BF_KEYS.pending, BF_KEYS.failed, BF_KEYS.done]) p.deleteProperty(k);
+  console.log("backfill progress cleared; the next run starts from the newest end of the range.");
+}
+
+export function backfillStatus(): void {
+  const p = props();
+  const bf = loadBackfill();
+  const cursor = p.getProperty(BF_KEYS.cursor);
+  const pending = p.getProperty(BF_KEYS.pending);
+  console.log(
+    JSON.stringify({
+      configured: bf ? { after: bf.after, before: bf.before, schedule: bf.description, llm: bf.llm } : null,
+      dryRun: isBackfillDryRun(),
+      done: p.getProperty(BF_KEYS.done) === "1",
+      cursor: cursor ? new Date(Number(cursor) * 1000).toISOString().slice(0, 10) : null,
+      pendingBatch: pending ? JSON.parse(pending) && { id: JSON.parse(pending).id, threads: JSON.parse(pending).threadIds.length } : null,
+      totalProcessed: p.getProperty(BF_KEYS.totalProcessed) ?? "0",
+      triggers: hasTriggers(BACKFILL_HANDLER),
+    }),
+  );
 }
 
 /** Kept so triggers installed by v1.1 keep working until the next sync. */

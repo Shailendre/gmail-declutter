@@ -8,6 +8,11 @@ import { QMConfig } from "./types";
  */
 
 /** Restricts a policy query to the mail a run may touch. */
+/** Gmail's search form of a label name ("AI/Needs Review" -> "AI-Needs-Review"). */
+export function labelTerm(label: string): string {
+  return label.replace(/[\/ ]/g, "-");
+}
+
 export function scopedFilterQuery(query: string, c: QMConfig): string {
   return `in:inbox newer_than:${c.lookbackDays}d (${query})`;
 }
@@ -25,6 +30,7 @@ export function matchFilters(
   c: QMConfig,
   candidateIds: Set<string>,
   onError: (key: string, message: string) => void,
+  scope: (query: string) => string = (q) => scopedFilterQuery(q, c),
 ): Map<string, string> {
   const hits = new Map<string, string>();
   if (candidateIds.size === 0) return hits;
@@ -32,7 +38,7 @@ export function matchFilters(
     if (!cat.query) continue;
     let ids: string[];
     try {
-      ids = provider.searchThreadIds(scopedFilterQuery(cat.query, c), c.maxThreadsPerRun);
+      ids = provider.searchThreadIds(scope(cat.query), Math.max(c.maxThreadsPerRun, candidateIds.size));
     } catch (e) {
       onError(cat.key, e instanceof Error ? e.message : String(e));
       continue;

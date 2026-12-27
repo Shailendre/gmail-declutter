@@ -74,6 +74,23 @@ export class FakeProvider implements MailProvider {
   countThreads() {
     return 0;
   }
+  /** Understands the backfill query: in:inbox -label:<processed> after:<epoch> before:<epoch>. */
+  searchThreads(query: string, limit: number) {
+    this.searches.push(query);
+    const after = Number(/after:(\d+)/.exec(query)?.[1] ?? 0) * 1000;
+    const before = Number(/before:(\d+)/.exec(query)?.[1] ?? 9e12) * 1000;
+    const excluded = /-label:(\S+)/.exec(query)?.[1];
+    return [...this.threads.values()]
+      .filter((t) => !t.trashed && (!query.includes("in:inbox") || t.inInbox))
+      .filter((t) => !excluded || !t.labels.some((l) => l.replace(/[\/ ]/g, "-") === excluded))
+      .filter((t) => t.lastMessageDate.getTime() >= after && t.lastMessageDate.getTime() < before)
+      .sort((a, b) => b.lastMessageDate.getTime() - a.lastMessageDate.getTime())
+      .slice(0, limit)
+      .map((t) => ({ ...t, labels: [...t.labels] }));
+  }
+  getThreads(ids: string[]) {
+    return ids.filter((id) => this.threads.has(id) && !this.get(id).trashed).map((id) => ({ ...this.get(id), labels: [...this.get(id).labels] }));
+  }
   searchThreadIds(query: string, limit: number) {
     this.searches.push(query);
     for (const [needle, ids] of this.searchResults) {
@@ -126,9 +143,9 @@ export function fakeClaude(
   answer: (emailText: string) => { category: string; confidence: number } | { status: number; body?: string },
 ) {
   const requests: any[] = [];
-  const client = (reqs: { payload: string }[]) =>
+  const client = (reqs: { payload?: string }[]) =>
     reqs.map((r) => {
-      const body = JSON.parse(r.payload);
+      const body = JSON.parse(r.payload!);
       requests.push(body);
       const a = answer(body.messages[0].content);
       if ("status" in a) return { status: a.status, body: a.body ?? '{"error":{"message":"nope"}}' };
@@ -142,4 +159,51 @@ export function fakeClaude(
       };
     });
   return { client, requests };
+}
+
+/**
+ * Fake Anthropic API: sync Messages plus the Message Batches lifecycle.
+ * Set `status` to "in_progress" / "ended" to drive polling.
+ */
+export function fakeAnthropic(answer: (emailText: string) => { category: string; confidence: number }) {
+  const state = {
+    status: "in_progress",
+    batches: new Map<string, any[]>(),
+    calls: [] as string[],
+    syncRequests: 0,
+  };
+  const msg = (content: string) => ({
+    stop_reason: "end_turn",
+    content: [{ type: "text", text: JSON.stringify({ ...answer(content), reason: "test" }) }],
+    usage: { input_tokens: 500, output_tokens: 100 },
+  });
+  const client = (reqs: Array<{ url: string; method: string; payload?: string }>) =>
+    reqs.map((r) => {
+      state.calls.push(`${r.method.toUpperCase()} ${r.url.replace("https://api.anthropic.com", "")}`);
+      if (r.url.endsWith("/v1/messages")) {
+        state.syncRequests++;
+        return { status: 200, body: JSON.stringify(msg(JSON.parse(r.payload!).messages[0].content)) };
+      }
+      if (r.url.endsWith("/v1/messages/batches") && r.method === "post") {
+        const id = `msgbatch_${state.batches.size + 1}`;
+        state.batches.set(id, JSON.parse(r.payload!).requests);
+        return { status: 200, body: JSON.stringify({ id, processing_status: "in_progress", results_url: null }) };
+      }
+      const m = /batches\/([^/]+)(\/results)?$/.exec(r.url);
+      if (m && state.batches.has(m[1])) {
+        if (m[2]) {
+          const lines = state.batches.get(m[1])!.map((q) =>
+            JSON.stringify({ custom_id: q.custom_id, result: { type: "succeeded", message: msg(q.params.messages[0].content) } }),
+          );
+          return { status: 200, body: lines.join("\n") };
+        }
+        const ended = state.status === "ended";
+        return {
+          status: 200,
+          body: JSON.stringify({ id: m[1], processing_status: state.status, results_url: ended ? `https://api.anthropic.com/v1/messages/batches/${m[1]}/results` : null }),
+        };
+      }
+      return { status: 404, body: '{"error":{"message":"not found"}}' };
+    });
+  return { client, state };
 }

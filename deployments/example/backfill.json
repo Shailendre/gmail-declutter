@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schema/backfill.schema.json",
+  "cron": "0 */2 * * *",
+  "after": "2025-12-27",
+  "before": "2026-12-24",
+  "chunkDays": 7,
+  "maxThreadsPerRun": 300,
+  "llm": "batch"
+}

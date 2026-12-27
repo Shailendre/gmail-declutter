@@ -78,6 +78,11 @@ function describe(d: ResolvedDeployment) {
     log(`     retention: warns with ${c.labels.expiring} ${c.retention.warnDays}d before trashing, at most ${c.retention.maxPerRun} per run`);
   }
   schedule();
+  const b = d.backfill;
+  if (b) {
+    log(`  4. backfill  ${b.after} to ${b.before} (before is exclusive), ${b.chunkDays}-day chunks, up to ${b.maxThreadsPerRun} threads/run, ${b.llm === "batch" ? "Message Batches (half price)" : "sync calls"}`);
+    log(`               runs ${b.description}  [${b.triggers.length} trigger(s)]`);
+  }
 }
 
 function report(d: ResolvedDeployment): boolean {
@@ -160,7 +165,8 @@ Pushed "${name}". Next, in https://script.google.com/d/${d.scriptId}/edit :
   2. Run setup(): authorizes, creates labels, installs triggers (${d.schedule!.description}), does a dry run.
      After later deploys, setup() is optional: policy changes apply on the next run, and a new
      schedule is picked up by the next scheduled run (or run setup() to apply it now).
-  3. Check the log${d.config!.categories.some((c) => c.query) ? ", run previewFilters() to check your filters" : ""}, then run goLive().`);
+  ${d.backfill ? `Backfill (${d.backfill.after} to ${d.backfill.before}): run setupBackfill() once for a dry-run preview, then backfillGoLive().
+  ` : ""}3. Check the log${d.config!.categories.some((c) => c.query) ? ", run previewFilters() to check your filters" : ""}, then run goLive().`);
 }
 
 async function ask(rl: ReturnType<typeof createInterface> | null, q: string, def: string): Promise<string> {
@@ -206,6 +212,7 @@ const HELP = `QuarantineMail deployments: three inputs per deployment, in deploy
   target.json    1. which Apps Script project   {"scriptId": "..."}
   policy.json    2. your labels and definitions (model descriptions, English filters, Gmail queries)
   schedule.json  3. when it runs                {"cron": "0 23 * * *", "timeZone": "Asia/Kolkata"}
+  backfill.json  4. optional: old Inbox mail    {"cron": "0 */2 * * *", "after": "2025-12-27", "before": "2026-12-24"}
 
   npm run new      -- <name> [--script-id ID] [--cron EXPR] [--tz ZONE]
   npm run validate -- [name]            check all three files, show what will run
