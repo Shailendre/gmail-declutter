@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QuarantineMail target (input 1 of 3)",
+  "description": "Which Apps Script project to deploy to.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scriptId"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "$comment": {
+      "type": "string"
+    },
+    "scriptId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{25,120}$",
+      "description": "Apps Script > Project Settings > IDs > Script ID (also in the editor URL)."
+    }
+  }
+}

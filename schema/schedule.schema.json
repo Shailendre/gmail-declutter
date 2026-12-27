@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QuarantineMail schedule (input 3 of 3)",
+  "description": "When triage runs. Apps Script clock triggers fire within ~15 minutes of the requested time.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "cron",
+    "timeZone"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "$comment": {
+      "type": "string"
+    },
+    "cron": {
+      "type": "string",
+      "description": "Cron subset: \"M H * * *\" daily (H can be a list: 9,18), \"M H * * MON-FRI\" weekly, \"0 */N * * *\" every N hours (N = 1,2,4,6,8,12), or @daily / @hourly / @weekly. Day-of-month and month must be *.",
+      "examples": [
+        "0 23 * * *",
+        "30 7,19 * * *",
+        "0 9 * * MON-FRI",
+        "0 */4 * * *",
+        "@daily"
+      ]
+    },
+    "timeZone": {
+      "type": "string",
+      "description": "IANA time zone the cron is read in.",
+      "examples": [
+        "Asia/Kolkata",
+        "Europe/London",
+        "America/New_York",
+        "Etc/UTC"
+      ]
+    }
+  }
+}

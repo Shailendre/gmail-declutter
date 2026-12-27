@@ -1,94 +1,133 @@
-# Implementation Plan: QuarantineMail v1.1
+# Implementation Plan: QuarantineMail v1.2
 
 **Spec**: [spec.md](./spec.md) | **Constitution**: [constitution.md](../../.specify/memory/constitution.md) | **Updated**: 2026-12-27
 
+## Design goal for v1.2
+Separate **what a person configures** from **what the engine does**. A deployment is three inputs, and the engine is identical for everyone:
+
+```
+            what a person edits                       what nobody edits
+deployments/<name>/                                   src/core/   (engine, pure)
+  target.json    1. scriptId          ─┐              src/config/ (contract: validate + resolve)
+  policy.json    2. labels + meaning  ─┼─ validate ─► src/gas/    (Apps Script adapter)
+  schedule.json  3. cron + time zone  ─┘   + compile  src/cli/    (new / validate / compile / build / deploy)
+  filters.lock.json  (generated from English filters)
+                         │
+                         ▼
+dist/<name>/  Code.js (engine + baked policy & schedule) · appsscript.json (time zone) · .clasp.json (scriptId)
+                         │  clasp push
+                         ▼
+             the person's Apps Script project → setup() → clock triggers
+```
+
 ## Technical context
-- **Language:** TypeScript, bundled by esbuild into one `Code.js` for the Apps Script V8 runtime. `scripts/build.mjs` exposes the entry points as top-level functions.
-- **Deploy:** `npm run deploy -- <account>` runs `clasp push`. Each account lives in `accounts/<name>/account.json`, which holds the `scriptId` and any config overrides. Those overrides are baked in at build time.
-- **Schedule:** a time-based trigger runs daily at `triggerHour` (23) in the `appsscript.json` time zone (`Asia/Kolkata`).
-- **Tests:** Vitest on the pure modules, plus a fake in-memory `MailProvider` (`tests/fakes.ts`).
-- **LLM:** the Claude Messages API, called over raw HTTP with `UrlFetchApp.fetchAll`. Apps Script has no SDK. Output uses `output_config.format` (`json_schema`, with the category `enum`).
-- **Gmail:** `GmailApp` for threads and labels. The People advanced service is optional and reads Contacts.
+- **Language:** TypeScript. esbuild produces one `Code.js` (IIFE, entry points exposed as top-level functions) for the Apps Script V8 runtime. The CLI is TypeScript too, bundled on the fly by `scripts/qm.mjs` with the same esbuild. No other runtime is needed.
+- **Deploy:** `npm run deploy -- <name>` → validate → compile any pending English filters → bundle into `dist/<name>/` → `clasp push`. Per account: one folder, one clasp login.
+- **Schedule:** `schedule.json` cron subset → `TriggerSpec[]` (daily, weekly or hourly) at build time. At run time, `setup()` installs them and `runScheduled()` re-syncs them whenever the baked fingerprint changes after a redeploy. The time zone is written into the manifest.
+- **LLM at run time:** the Claude Messages API over raw HTTP (`UrlFetchApp.fetchAll`), with structured output whose category `enum` lists only labels that have a description. Apps Script has no SDK.
+- **LLM at deploy time:** the filter compiler uses the official `@anthropic-ai/sdk` (credentials from `ant auth login` or `ANTHROPIC_API_KEY`), `claude-opus-5-5` at effort `low`, `output_config.format` `json_schema`, and the server-side refusal fallback. Only label name, description and filter text are sent.
+- **Gmail:** `GmailApp` for threads, labels and filter searches. The People advanced service is optional and reads Contacts.
+- **Tests:** Vitest on pure modules and a fake in-memory `MailProvider`. The fake search maps query substrings to thread ids.
 - **State:** Script Properties.
 
   | Key | Purpose |
   |---|---|
-  | `ANTHROPIC_API_KEY` | Secret, set by hand |
+  | `ANTHROPIC_API_KEY` | Secret, set by hand. Never in a deployment file |
   | `DRY_RUN` | `"false"` means live |
   | `QM_LAST_RUN_AT`, `QM_TOTAL_*` | Run state and cumulative metrics |
-  | `QM_RULE_S:<email>`, `QM_RULE_D:<domain>` | Learned rules, one per property, readable and deletable in the UI |
+  | `QM_RULE_S:<email>`, `QM_RULE_D:<domain>` | Learned rules, one per property |
+  | `QM_SCHEDULE` | Fingerprint of the installed triggers, used to detect a new schedule after a redeploy |
 
 ## Architecture: run order
 ```
-runDaily()
- 1. labels.ensure → verify                          (all AI/* incl. AI/Mark/*)
+runScheduled()
+ 0. sync triggers if schedule.json changed in the last deploy
+ 1. labels.ensure → verify                          (all <prefix>* incl. <prefix>Mark/*)
  2. review actions   Approve-Delete → trash        ← ONLY trash path
                      Rescue → inbox + unread
- 3. teach            AI/Mark/* → resolve safest mark
-                     → handle the marked thread (human decision)
-                     → learn rule (persist unless DRY_RUN)
-                     → sweep sender/domain mail in Inbox|Needs-Review
-                       (guardrails apply to swept mail)
- 4. candidates       new inbox threads + processed threads with new mail
-                     (minus threads handled in steps 2–3)
- 5. per thread       guardrails ─ protected → AI/Processed only
-                     learned rule ─ hit → category, no LLM call
-                     else → extract → Claude (batched) → policy
+ 3. teach            <prefix>Mark/* → handle marked thread → learn rule → sweep (guardrails apply)
+ 4. candidates       new inbox threads + processed threads with new mail (minus 2–3)
+ 5. per thread, deterministic before probabilistic:
+       guardrails     ─ protected → Processed only
+       learned rule   ─ hit → category
+       policy filter  ─ Gmail query hit (first label in policy order) → category
+       else           → extract → Claude (batched) → policy
  6. executor         applies Op[] (skipped in DRY_RUN)
- 7. report           counters, metrics, warnings, errors → log; alert if errors
+ 7. report           counters (incl. filter.<Label>), metrics → log; alert if errors
 ```
 
-## Modules (`src/`)
-| File | What it does | Pure? |
-|---|---|---|
-| `types.ts` | Shared types (`ThreadSummary`, `Op`, `Verdict`, `QMConfig`, `RunReport`) | yes |
-| `config.ts` | Default config, merging in account overrides, validation | yes |
-| `provider/MailProvider.ts` | The interface: reads (including `findFromSender` for sweeps) plus *narrow* mutations. Its trash method needs the approval label | yes |
-| `provider/GmailProvider.ts` | The GmailApp/People implementation. Sweep searches are re-checked against the exact sender or domain | no |
-| `labels.ts` | Required label names (including teaching labels), plus ensure-and-verify | partly |
-| `guardrails.ts` | `checkProtection(thread, ctx)` → reason or null. Includes `learned-keep` | yes |
-| `extract.ts` | Builds the minimal LLM input (headers plus a snippet) | yes |
-| `classifier.ts` | `buildRequest`, `parseResponse`, and `classifyBatch` (HTTP injected) | yes, except the HTTP |
-| `policy.ts` | `planForVerdict`, `planForCategory`, `planForKeep`, `planForProtected`, `planForError` → `Op[]` (never trash) | yes |
-| `actions.ts` | `planReviewActions` → `Op[]` for approvals and rescues (**the only source of `trash`**) | yes |
-| `rules.ts` | Rule storage format, `lookupRule`, `isKept`, `blockableDomain`, `SHARED_DOMAINS` | yes |
-| `teach.ts` | `markLabels`, `collectTeachItems` (safest mark wins), `ruleFor` (shared-domain fallback), `applyRuleChange` | yes |
-| `executor.ts` | Applies `Op[]` through the provider, or logs them in dry run | yes (provider injected) |
-| `run.ts` | Orchestration: run ID, teach and sweep, rule routing, time budget, circuit breaker, counters and metrics | yes (deps injected) |
-| `alert.ts` | Formats the error email | yes |
-| `main.ts` | Apps Script entry points: `runDaily`, `setup`, `goLive`, `goDry`, `status`, `listRules` | no |
+## Modules
+### `src/core/`: the engine (no personal values, no Apps Script globals)
+| File | What it does |
+|---|---|
+| `types.ts` | `QMConfig`, `CategoryDef` (optional `description`, optional `query`), `ThreadSummary`, `Op`, `RunReport`, `categoryByKey`, `llmCategories` |
+| `provider/MailProvider.ts` | Interface: reads, `searchThreadIds` for filters, narrow mutations; trash needs the approval label |
+| `labels.ts` | Required labels; `isSystemOwnedLabel(name, prefix)` |
+| `guardrails.ts` | `checkProtection` (user-label check uses `labelPrefix`) |
+| `filters.ts` | `scopedFilterQuery` (`in:inbox newer_than:Nd (q)`), `matchFilters` (first label wins, errors reported) |
+| `extract.ts` · `classifier.ts` | Minimal LLM input; request and parse, offering only `llmCategories` |
+| `policy.ts` · `actions.ts` | Verdict, rule and filter → `Op[]` (never trash) · approvals and rescues (**only source of `trash`**) |
+| `rules.ts` · `teach.ts` | Learned rules · teaching labels |
+| `executor.ts` · `run.ts` · `alert.ts` | Apply ops · orchestration · error email |
+
+### `src/config/`: the deployment contract (pure; used by both CLI and runtime)
+| File | What it does |
+|---|---|
+| `target.ts` | `buildTarget`: Script ID format, placeholder detection |
+| `policy.ts` | `PolicyFile` → `QMConfig` (`buildConfig`): prefix, user labels, reserved Junk and Needs-Review, engine labels, defaults (`ENGINE_DEFAULTS`); `validateConfig` invariants |
+| `schedule.ts` | `parseCron` (subset → `TriggerSpec[]` and description), `buildSchedule`, `isValidTimeZone` |
+| `gmailQuery.ts` | `checkGmailQuery`: balanced, single-line, no scope or time operators |
+| `filterCompiler.ts` | Prompt, schema, output parsing; `filters.lock.json` format; `lockedQuery` (whitespace-insensitive match) |
+| `deployment.ts` | `resolveDeployment(files)` → config, schedule, scriptId, pending filters, problems; `isReady` |
+| `check.ts` | Path-aware validation helper (unknown-key detection) |
+
+### `src/gas/`: Apps Script adapter
+| File | What it does |
+|---|---|
+| `main.ts` | `runScheduled` (and legacy `runDaily`), `setup`, `goLive`, `goDry`, `status`, `listRules`, `previewFilters` |
+| `deployment.ts` | Reads the build-injected `__QM_CONFIG__` and `__QM_SCHEDULE__`, then re-validates |
+| `triggers.ts` | `installTriggers`, `syncTriggersIfChanged` (fingerprint in `QM_SCHEDULE`) |
+| `GmailProvider.ts` | GmailApp/People implementation, including `searchThreadIds` |
+| `entryPoints.ts` · `appsscript.json` | Exposed function names · manifest template (time zone added at build) |
+
+### `src/cli/`: deployment tooling (Node)
+| File | What it does |
+|---|---|
+| `index.ts` | `new` (interactive or flags), `validate` (readable summary and problems), `compile [--force]`, `build`, `deploy` (clasp login check, push, next steps), `list` |
+| `compile.ts` | `compileFilters` (SDK call, credential help), `mergeIntoLock` (prunes removed labels) |
+| `build.ts` | Bundles to `dist/<name>/` with the policy and schedule defines, manifest time zone, and `.clasp.json` |
+| `files.ts` | Deployment folder I/O, default-name picking, friendly JSON errors |
+
+Also: `schema/*.schema.json` (editor autocomplete) and `deployments/example/` (the template `npm run new` copies).
 
 ## Compliance with the constitution
-- **I. No silent data loss.**
-  - `Op.trash` is created only in `actions.planReviewActions`.
-  - `GmailProvider.trashThread` re-reads the live thread and refuses if `AI/Approve-Delete` is missing.
-  - Learned rules and teaching only go through `planForCategory` and `planForKeep`, which can't produce trash.
-  - Tests cover the invariant for verdicts, review actions and teaching.
-- **II. Guardrails before the model.**
-  - Guardrails run before learned rules, and both run before `extract` and the classifier.
-  - Learned Keep is a guardrail. Swept mail is checked by guardrails.
-  - The one exception is the thread the owner explicitly marked, which is that owner's own decision.
-- **III. When unsure, leave it for review.** `policy` maps low confidence, unknown categories, and errors to Needs-Review. When the classifier errors, the thread isn't marked Processed.
-- **IV. Send the LLM as little as possible.** `extract` limits the input to the fixed header set and `snippetChars`. Rule hits send nothing at all.
-- **V. Failures are visible.** `run` returns a structured `RunReport`, including the rule and sweep counters. `main` logs it and sends the alert when `errors.length > 0`.
-- **VI. Dry run comes first.** In dry run, the executor makes no thread changes and `run` persists no rules, counters or `lastRunAt`.
+- **I.** `Op.trash` is created only in `actions.planReviewActions`. Filters and rules go through `planForCategory`, which can't trash. `GmailProvider.trashThread` re-checks the live label. Config can't change this.
+- **II.** Order in `run.ts` step 5: guardrails → learned rules → filters → LLM. Tested: a starred filter match stays untouched, and a learned rule beats a filter.
+- **III.** Unchanged. A failing filter search is an error, and its mail falls through to the model.
+- **IV.** Run time: `extract` only. Deploy time: the compiler sends only label name, description and filter text, never email. Filter hits send nothing at run time.
+- **V.** Validation names file and field. Filter failures are run errors. The deploy output prints every compiled query, and `previewFilters()` shows what matches.
+- **VI.** Unchanged. `npm run new` and `setup()` keep dry run on.
+- **VII.** The engine has no personal values. Reserved categories, Junk archiving and guardrail order are owned by `buildConfig` and `validateConfig` (re-checked at run time). Every file is validated before build. Compiled queries are reviewable in `filters.lock.json` and translated again only when the English changes or `--force` is used.
 
 ## Cost estimate
-For each thread Claude classifies, Haiku 5.5 at low effort uses about 600 input tokens and up to about 300 output tokens. That's roughly $0.0002 per thread, so about 100 threads a day comes to **about $0.60 a month**. Rule hits and protected threads cost nothing, so cost goes **down** as the owner teaches more. Each run logs its token usage and `estCostUsd`.
+- **Run time:** about $0.0002 per thread Claude classifies (Haiku 5.5, low effort), so about 100 threads a day costs **about $0.60 a month**. Filter hits, rule hits and protected threads cost nothing, so more filters means a lower bill.
+- **Deploy time:** one Opus 5.5 call per *changed* English filter, a few hundred tokens each. That's cents, paid once.
 
 ## Risks
 | Risk | Mitigation |
 |---|---|
-| Receipts are classified by the LLM | The threshold, the fallback to Needs-Review, approval before trash, and `AI/Mark/Receipts` to fix a sender for good |
-| A domain block catches mail the owner wants | Shared domains are refused. Guardrails beat rules. Rules only quarantine. `AI/Mark/Keep` overrides for a single sender. The rule can be deleted in Script Properties |
-| Platform or "via" senders shared by many companies | Documented: teach those with `AI/Mark/Junk` (sender), not by domain |
-| People API not enabled | The contact check is skipped, with a warning and no alert |
-| Gmail quota on large inboxes or big sweeps | `maxThreadsPerRun`, `sweepLimit` and the time budget |
-| Script Properties limits | One property per rule, about 500 KB in total, which is roughly thousands of rules |
+| A translated query is too broad or too narrow | Printed at deploy, saved for review, `previewFilters()`, dry run, guardrails first, corrections beat filters; switch to `gmailQuery` if needed |
+| The model invents a wrong sending domain | The filter matches less, and that mail falls through to the classifier; documented |
+| People typo their JSON | Unknown-key detection, JSON Schemas, validation before every build |
+| Schedule change not applied | The trigger fingerprint is checked every run, and `setup()` applies it immediately |
+| A config that would weaken safety | Not expressible: reserved categories and invariants are owned by the engine and re-validated at run time |
+| Receipts classified by the LLM | Threshold, Needs-Review fallback, approval before trash, `AI/Mark/Receipts`, or a Receipts filter |
+| Domain blocks, Gmail quotas, Script Properties limits | As in v1.1: shared-domain refusal, `maxThreadsPerRun`, `sweepLimit`, time budget, one property per rule |
 
 ## Test map
 | Test file | Covers |
 |---|---|
-| `tests/units.test.ts` | config, guardrails, extract, classifier parsing and errors, policy (including the no-trash invariant), review actions |
-| `tests/run.test.ts` | end-to-end run on the fake provider: triage, dry run, trash only on approval, rescue, auth circuit breaker, missing key, re-classification, time budget |
-| `tests/teach.test.ts` | rule helpers, Mark/Junk (the Clickastro scenario), sweep scope and guardrails, rule hits without Claude, Junk-Domain, shared-domain refusal, Keep overriding a domain, re-filing, safest mark wins, dry-run teaching |
+| `tests/units.test.ts` | config invariants, guardrails, extract, classifier parsing and errors, policy (no-trash invariant), review actions |
+| `tests/run.test.ts` | end-to-end run: triage, dry run, trash only on approval, rescue, circuit breaker, missing key, re-classification, time budget |
+| `tests/teach.test.ts` | rules and teaching (Clickastro scenario, domain block, Keep, re-filing, dry run) |
+| `tests/deployment.test.ts` | target, cron subset and time zones, policy building and error messages, filter-only labels kept out of the model, Gmail-query checks, English filter lock lifecycle, compiler request shape (fake client), filter stage precedence and failure at run time, shipped example validity |

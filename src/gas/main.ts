@@ -1,17 +1,21 @@
 /**
- * Apps Script entry points. build.mjs exposes these as top-level functions.
- * Script Properties:
- *   ANTHROPIC_API_KEY (required)  - never commit it
+ * Apps Script entry points. The build exposes ENTRY_POINTS as top-level functions.
+ * Policy and schedule are baked in at build time (see ./deployment.ts).
+ * Script Properties (set by hand, never in the repo):
+ *   ANTHROPIC_API_KEY (required)
  *   DRY_RUN           ("false" to go live; anything else / missing = dry run)
  */
-import { formatAlert, formatFatalAlert, shouldAlert } from "./alert";
-import { HttpBatchClient } from "./classifier";
-import { loadConfig } from "./config";
-import { requiredLabels } from "./labels";
-import { GmailProvider } from "./provider/GmailProvider";
-import { makeRunId, runTriage, STATE_KEYS, StateStore } from "./run";
-import { rulesFromProperties } from "./rules";
-import { RunReport } from "./types";
+import { formatAlert, formatFatalAlert, shouldAlert } from "../core/alert";
+import { HttpBatchClient } from "../core/classifier";
+import { scopedFilterQuery } from "../core/filters";
+import { requiredLabels } from "../core/labels";
+import { makeRunId, runTriage, STATE_KEYS, StateStore } from "../core/run";
+import { rulesFromProperties } from "../core/rules";
+import { RunReport } from "../core/types";
+import { loadConfig, loadSchedule } from "./deployment";
+import { GmailProvider } from "./GmailProvider";
+import { HANDLER, installTriggers, syncTriggersIfChanged } from "./triggers";
+
 
 const props = () => PropertiesService.getScriptProperties();
 
@@ -48,9 +52,13 @@ function logReport(report: RunReport) {
   for (const d of decisions) console.log(`[${report.runId}] ${d.outcome.padEnd(12)} ${d.from} | ${d.subject} | ${d.detail}`);
 }
 
-export function runDaily(): RunReport | null {
+/** Called by the clock triggers installed from schedule.json. */
+export function runScheduled(): RunReport | null {
   const fallbackId = makeRunId(Date.now());
   try {
+    if (syncTriggersIfChanged(loadSchedule())) {
+      console.log(`schedule changed in the last deploy; triggers now: ${loadSchedule().description}`);
+    }
     const report = runTriage({
       provider: new GmailProvider(),
       config: loadConfig(),
@@ -78,9 +86,15 @@ export function runDaily(): RunReport | null {
   }
 }
 
-/** One-time per account: labels, dry-run default, trigger, first dry run. */
+/** Kept so triggers installed by v1.1 keep working until the next sync. */
+export function runDaily(): RunReport | null {
+  return runScheduled();
+}
+
+/** One-time per deployment: labels, dry-run default, triggers, first dry run. */
 export function setup(): void {
   const config = loadConfig();
+  const schedule = loadSchedule();
   const p = props();
   if (p.getProperty("DRY_RUN") === null) p.setProperty("DRY_RUN", "true");
   if (!p.getProperty("ANTHROPIC_API_KEY")) {
@@ -89,14 +103,13 @@ export function setup(): void {
   const labels = new GmailProvider().ensureLabels(requiredLabels(config));
   console.log(`labels created=${labels.created.length} verified=${labels.verified.length} failed=${labels.failed.join(", ") || "none"}`);
 
-  for (const t of ScriptApp.getProjectTriggers()) {
-    if (t.getHandlerFunction() === "runDaily") ScriptApp.deleteTrigger(t);
-  }
-  ScriptApp.newTrigger("runDaily").timeBased().everyDays(1).atHour(config.triggerHour).create();
-  console.log(`daily trigger installed at ~${config.triggerHour}:00 (script time zone)`);
+  installTriggers(schedule);
+  console.log(`triggers installed (${schedule.triggers.length}): ${schedule.description} [cron "${schedule.cron}"]`);
+  const filters = config.categories.filter((c) => c.query);
+  if (filters.length) console.log(`${filters.length} policy filter(s). Run previewFilters() to see what they match.`);
 
   console.log(`DRY_RUN=${isDryRun()}. Running a first pass now...`);
-  runDaily();
+  runScheduled();
   console.log("Review the log above. When happy, run goLive().");
 }
 
@@ -124,7 +137,10 @@ export function status(): void {
         const r = rulesFromProperties(p.getProperties());
         return Object.keys(r.senders).length + Object.keys(r.domains).length;
       })(),
-      triggers: ScriptApp.getProjectTriggers().map((t) => t.getHandlerFunction()),
+      schedule: loadSchedule().description,
+      triggers: ScriptApp.getProjectTriggers()
+        .filter((t) => t.getHandlerFunction() === HANDLER)
+        .map((t) => `${t.getHandlerFunction()} (${t.getEventType()})`),
     }),
   );
 }
@@ -141,4 +157,27 @@ export function listRules(): void {
     ...Object.entries(r.senders).map(([e, v]) => `sender  ${e.padEnd(40)} -> ${v}`),
   ];
   console.log(lines.length ? lines.sort().join("\n") : "No learned rules yet. Use AI/Mark/* labels in Gmail.");
+}
+
+/**
+ * Shows what each policy filter (gmailQuery or compiled English filter) matches
+ * in the last 30 days of Inbox mail. Changes nothing. Use it after a deploy to
+ * check that a translated query does what the English said.
+ */
+export function previewFilters(): void {
+  const c = loadConfig();
+  const filters = c.categories.filter((x) => x.query);
+  if (!filters.length) {
+    console.log("No policy filters. Add \"filter\" or \"gmailQuery\" to a label in policy.json.");
+    return;
+  }
+  for (const cat of filters) {
+    const q = scopedFilterQuery(cat.query!, { ...c, lookbackDays: 30 });
+    const threads = GmailApp.search(q, 0, 50);
+    console.log(`${cat.label} [${cat.querySource}] ${threads.length}${threads.length === 50 ? "+" : ""} match(es)\n  query: ${q}`);
+    for (const t of threads.slice(0, 8)) {
+      const m = t.getMessages()[t.getMessageCount() - 1];
+      console.log(`  - ${m.getFrom()} | ${t.getFirstMessageSubject()}`);
+    }
+  }
 }

@@ -1,4 +1,4 @@
-# Feature Spec: QuarantineMail v1.1
+# Feature Spec: QuarantineMail v1.2
 
 **Branch**: `001-quarantinemail` | **Status**: Clarified, implemented, pending manual verification | **Updated**: 2026-12-27
 
@@ -6,6 +6,7 @@
 |---|---|---|
 | 1.0 | 2026-12-27 | Daily triage, quarantine, approve and rescue, guardrails, dry run, error alerts |
 | 1.1 | 2026-12-27 | **Teach by correcting** (US8): `AI/Mark/*` labels learn sender and domain rules and sweep existing mail. Schedule set to **11 PM IST** |
+| 1.2 | 2026-12-27 | **Deployable by anyone** (US9): a deployment is three inputs (target, policy, schedule) kept apart from the engine and validated before pushing. **English filters** (US10): translated to Gmail queries at deploy time and run deterministically. The schedule becomes a cron subset with a time zone |
 
 ## Intent
 A human-in-the-loop AI triage tool for the owner's own Gmail accounts:
@@ -13,6 +14,7 @@ A human-in-the-loop AI triage tool for the owner's own Gmail accounts:
 - It quarantines likely junk for review.
 - It **learns from the owner's corrections**, so a decision made once applies to that sender's mail from then on.
 - It never deletes anything without the owner's explicit sign-off.
+- **Anyone can run it on their own Gmail** by cloning the repo and supplying three inputs: which Apps Script project, which labels (and what they mean), and when to run. No code changes are needed.
 
 It is built as a **portfolio/demo piece** that shows a safe, observable pattern for AI agents working on personal data.
 
@@ -20,12 +22,16 @@ It is built as a **portfolio/demo piece** that shows a safe, observable pattern 
 - **In scope:**
   - Gmail only, behind a provider interface
   - Google Apps Script
-  - one deployment per account, across several of the owner's accounts
-  - a daily batch at 11 PM IST
+  - one deployment per Gmail account; any number of accounts, any number of people (each runs their own copy)
+  - three deployment inputs per account: `target.json`, `policy.json`, `schedule.json`
+  - scheduled batches from a cron subset (default: daily at 23:00 in the deployment's time zone)
   - teaching labels that learn sender and domain rules
+  - plain-English filters translated to Gmail queries at deploy time
 - **Out of scope:**
   - Outlook and IMAP
-  - a multi-tenant SaaS
+  - a multi-tenant SaaS, or a hosted service that compiles filters
+  - real Gmail server-side filters (Settings API). Filters stay inside the run so guardrails apply first
+  - cron features Apps Script can't express (day-of-month, month, minute-level intervals)
   - a web dashboard
   - a Google Sheet log
   - a routine digest email
@@ -37,9 +43,9 @@ It is built as a **portfolio/demo piece** that shows a safe, observable pattern 
 
 ## User stories
 
-### US1 – Daily triage (P1)
-As the owner, I want a daily run to label my new inbox threads by category, so my inbox gets smaller without effort.
-- **Given** new inbox threads without `AI/Processed`, **when** the daily run fires, **then** each one is classified, labelled `AI/<Category>`, and marked `AI/Processed`. It is archived if its category has `archive: true`.
+### US1 – Scheduled triage (P1)
+As the owner, I want a scheduled run to label my new inbox threads by category, so my inbox gets smaller without effort.
+- **Given** new inbox threads without `AI/Processed`, **when** a scheduled run fires, **then** each one is classified, labelled `AI/<Category>`, and marked `AI/Processed`. It is archived if its category has `archive: true`.
 
 ### US2 – Quarantine (P1)
 - **Given** the verdict is `Junk` with confidence ≥ `junkThreshold` (default 0.85), **then** the thread gets `AI/To-Be-Reviewed-Junk` and is archived.
@@ -63,22 +69,22 @@ As the owner, I want a daily run to label my new inbox threads by category, so m
 A thread is protected (never quarantined, never sent to the LLM, only marked `AI/Processed`) if any of these is true:
 - The sender is in my Google Contacts. This uses the People API advanced service and is optional.
 - I have previously sent mail to the sender.
-- The thread is starred, or marked Important (`protectImportant`, on by default).
-- The sender's email address or `@domain` is on the allowlist in the deployment config.
+- The thread is starred, or marked Important (`guardrails.important` in `policy.json`, on by default).
+- The sender's email address or `@domain` is on the allowlist in `policy.json`.
 - The sender was **taught Keep** through `AI/Mark/Keep` (US8).
-- The thread carries any user-created label (anything outside `AI/`).
+- The thread carries any user-created label (anything outside the `labelPrefix`, `AI/` by default).
 
-Protection beats learned rules. A blocked domain never quarantines a protected thread.
+Protection beats learned rules and policy filters. A blocked domain or a matching filter never touches a protected thread.
 
 ### US6 – Safe setup (P2)
 Running `setup()` on a new account:
 1. creates and verifies all labels, including the `AI/Mark/*` teaching labels
 2. confirms `DRY_RUN` is on
 3. checks that the API key exists
-4. installs the daily trigger at `triggerHour` in the script's time zone, replacing any existing trigger
+4. installs the clock triggers described by `schedule.json`, replacing any it installed before
 5. runs one dry run
 
-Going live means running `goLive()`, which sets the Script Property `DRY_RUN=false`. Running `setup()` again is safe; it's how you pick up new labels or a new trigger hour.
+Going live means running `goLive()`, which sets the Script Property `DRY_RUN=false`. Running `setup()` again is safe. After a redeploy, label changes apply on the next run by themselves, and a changed schedule is picked up by the next scheduled run (or immediately by running `setup()`).
 
 ### US7 – Error alert (P2)
 - **Given** a run hits any error (API status error, label verification failure, failed operation, or an unhandled exception), **then** exactly one email goes to the account owner listing the run ID and the errors.
@@ -118,12 +124,43 @@ There's one `AI/Mark/<Category>` label for each configured category except Needs
 - **Several marks on one thread:** the safest wins. Keep beats Category, which beats Junk-Domain, which beats Junk. All marks are removed and a warning is logged.
 - **Re-teaching:** a new mark for the same sender or domain replaces the old rule, and a warning is logged (e.g. `rule x: Junk replaced by Keep`).
 
+### US9 – Configure and deploy my own copy (P1) *(v1.2)*
+As someone who found this repo, I want to provide three things (my Apps Script project, my labels and what they mean, and when it runs) and deploy without touching the code.
+
+| Input | File | Example |
+|---|---|---|
+| 1. Target | `deployments/<name>/target.json` | `{"scriptId": "1W8…"}` |
+| 2. Policy | `deployments/<name>/policy.json` | labels, each with a `description` for the model and/or a `filter` (English) or `gmailQuery` |
+| 3. Schedule | `deployments/<name>/schedule.json` | `{"cron": "0 23 * * *", "timeZone": "Asia/Kolkata"}` |
+
+**Acceptance scenarios:**
+1. **Given** a fresh clone, **when** I run `npm run new -- personal` and answer three prompts, **then** `deployments/personal/` holds the three files, with the example labels copied into `policy.json`.
+2. **Given** a typo (`"archiv": true`), a reserved label name (`Rescue`), a time zone like `IST`, or a cron with a day-of-month, **when** I run `npm run validate`, **then** every problem is listed with its file and field and how to fix it, and nothing is built or pushed.
+3. **Given** valid files, **when** I run `npm run deploy -- personal`, **then** the engine is bundled with my policy and schedule baked in, the manifest gets my time zone, and clasp pushes it to my script. The output tells me the remaining one-time steps: add the API key, run `setup()`.
+4. **Given** I change `schedule.json` from `0 23 * * *` to `30 7,19 * * *` and redeploy, **then** the next run replaces the trigger with two daily triggers at 07:30 and 19:30. No manual trigger editing is needed.
+5. **Given** two Gmail accounts, **then** I keep two deployment folders and deploy each one separately. They share no state.
+6. **Given** a policy that tries to make Junk keep mail in the inbox, or to drop Needs-Review, **then** that can't be expressed: these are engine-owned (Constitution VII).
+
+### US10 – Filters in plain English (P1) *(v1.2)*
+As the owner, I want to write rules like "Order and delivery mails from Swiggy, Zomato and Amazon" and have them applied exactly and cheaply every run, without the model judging each email.
+
+**Acceptance scenarios:**
+1. **Given** a label with `"filter": "Orders from Swiggy or Zomato"`, **when** I deploy, **then** Claude translates it once into a Gmail query such as `from:(swiggy.in OR zomato.com)`. The query and a short explanation are printed and saved in `filters.lock.json`.
+2. **Given** the lock already has a query for the same English text, **when** I deploy again, **then** no model call is made. Editing the English marks it stale and it's translated again. `npm run compile -- --force` redoes them all.
+3. **Given** a run, **then** each filter runs as the Gmail search `in:inbox newer_than:<lookbackDays>d (<query>)`. Matching candidates are labelled without a model call and counted as `filter.<Label>`.
+4. **Given** a thread that is protected, or has a learned rule, **then** that wins over the filter: guardrails → learned rules → filters → model.
+5. **Given** a thread matching two filters, **then** the label listed first in `policy.json` wins.
+6. **Given** a label with only a filter and no description, **then** the model is never offered that label. It's filled by the filter alone.
+7. **Given** I'd rather write Gmail syntax myself, **then** `"gmailQuery"` works the same way with no translation step. A label can't have both.
+8. **Given** no Claude credentials on my machine and an uncompiled English filter, **when** I deploy, **then** it stops and explains the options: `ant auth login`, set `ANTHROPIC_API_KEY`, or switch to `gmailQuery`.
+9. **Given** a deployed filter, **when** I run `previewFilters()` in Apps Script, **then** I see how many of the last 30 days' inbox threads it matches, with sample senders and subjects. Nothing changes.
+
 ## Functional requirements
 
 ### Triage
 - **FR-001** The run processes inbox threads newer than `lookbackDays` that don't have `AI/Processed`. It also processes threads that do have `AI/Processed` but got a new message since the last successful live run.
-- **FR-002** Categories come from the deployment config. Each has `key`, `label`, `description`, and `archive`. The `Junk` and `Needs-Review` categories are required. All labels must start with `AI/`.
-- **FR-003** The default categories:
+- **FR-002** Categories come from `policy.json`. Each user label has a `name` (the label becomes `<labelPrefix><name>`), an optional `description`, `filter` or `gmailQuery` (at least one), and `archive`. The engine always adds the two reserved categories, Needs-Review and Junk. Their label names and descriptions can be changed; their existence and behaviour can't. Every label the engine owns starts with `labelPrefix` (default `AI/`).
+- **FR-003** The example policy (`deployments/example/policy.json`) ships these categories:
 
   | Category | Label | Archive? |
   |---|---|---|
@@ -138,7 +175,7 @@ There's one `AI/Mark/<Category>` label for each configured category except Needs
 - **FR-004** Receipts and invoices are classified by the LLM. They have no hard guardrail.
 - **FR-005** OTPs and security codes have no guardrail. They expire quickly, so quarantining them is acceptable.
 - **FR-006** A non-junk verdict below `minCategoryConfidence` (default 0.6) becomes `Needs-Review`.
-- **FR-007** The model ID and effort are set in config. The defaults are `claude-haiku-5-5` and `low`. Output must be structured JSON: `{category, confidence, reason}`.
+- **FR-007** The model ID and effort are set in `policy.json` (`classifier`). The defaults are `claude-haiku-5-5` and `low`. Output must be structured JSON: `{category, confidence, reason}`.
 - **FR-008** When a thread is classified or re-filed, its earlier `AI/<Category>` labels are removed first.
 
 ### Run order and scheduling
@@ -147,11 +184,11 @@ There's one `AI/Mark/<Category>` label for each configured category except Needs
   2. review actions (Approve-Delete, Rescue)
   3. teaching labels and sweeps
   4. candidate selection
-  5. guardrails, then learned rules, then Claude
+  5. guardrails, then learned rules, then policy filters, then Claude
   6. metrics
 
   A thread handled earlier in a run isn't handled again later in the same run.
-- **FR-010** The daily trigger fires at `triggerHour` (default `23`) in the script's `timeZone` (`Asia/Kolkata`). Apps Script fires it at some point within that hour, so 11:00 PM–midnight IST.
+- **FR-010** Triggers come from `schedule.json`: a cron subset plus an IANA time zone, which is written into the Apps Script manifest. Supported: `M H * * *` (H may be a list), `M H * * <days>` (names or numbers, lists and ranges), `M */N * * *` with N in 1, 2, 4, 6, 8, 12, and `@daily`, `@hourly`, `@weekly`. At most 12 triggers. Apps Script fires clock triggers within about 15 minutes of the requested minute, and hourly triggers ignore the minute. Example and default: `0 23 * * *` in `Asia/Kolkata`.
 - **FR-011** The run stops taking new threads once `timeBudgetMs` (default 4.5 minutes) is used up, staying under Apps Script's 6-minute limit. Threads it didn't reach are deferred and counted.
 - **FR-012** After an auth or configuration error (401/403/404/400), the run stops making LLM calls for the rest of the run.
 
@@ -167,11 +204,28 @@ There's one `AI/Mark/<Category>` label for each configured category except Needs
 ### Observability
 - **FR-020** Each run logs a count of quarantined threads older than `staleDays` (default 30). They are never touched.
 
+### Deployment inputs *(v1.2)*
+- **FR-021** A deployment is the folder `deployments/<name>/` holding `target.json`, `policy.json` and `schedule.json`, plus the generated `filters.lock.json`. Only `deployments/example/` is committed; the others are gitignored.
+- **FR-022** The engine (`src/core`) contains no personal values: no labels, script IDs or times. The build injects the resolved policy and schedule into the bundle (`__QM_CONFIG__`, `__QM_SCHEDULE__`), and the runtime re-checks the engine invariants before every run.
+- **FR-023** Validation runs before every build. It rejects unknown keys (typos), reserved or duplicate label names, labels with no way in, `filter` together with `gmailQuery`, malformed Gmail queries, allowlist entries that aren't addresses or `@domains`, out-of-range numbers, placeholder Script IDs, unsupported cron and unknown time zones. Every message names the file and field.
+- **FR-024** Each file has a JSON Schema under `schema/` for editor autocomplete. The validator in `src/config` is the source of truth.
+- **FR-025** CLI: `npm run new`, `validate`, `compile`, `build`, `deploy` and `qm -- list`. With one deployment the name is optional. `deploy` checks the clasp login and explains common push failures.
+- **FR-026** The API key is never part of a deployment file. It stays in Script Properties, and for the filter translator in the local environment (`ant auth login` or `ANTHROPIC_API_KEY`).
+
+### Policy filters *(v1.2)*
+- **FR-027** Translating English filters (`npm run compile`, run automatically by `build` and `deploy`) sends Claude only the label name, its description and the filter text. It uses structured output `{gmailQuery, explanation}` with the model `filterCompiler.model` (default `claude-opus-5-5`, effort `low`, with server-side refusal fallback). The result must pass the Gmail-query checks.
+- **FR-028** `filters.lock.json` keys each query by label, alongside the exact English text, an explanation, the model and the time. An entry is used only when its English text matches the policy (ignoring whitespace). Entries for labels that were removed are dropped on the next compile.
+- **FR-029** Gmail queries may not use `in:anywhere|trash|spam|inbox`, `is:trash|spam`, `newer_than:`, `older_than:`, `after:` or `before:`. The engine supplies scope and time. Queries must be single-line, at most 800 characters, with balanced parentheses and quotes.
+- **FR-030** A failing filter search is reported as a run error, and that filter's mail falls through to the model. Filters never produce `trash`.
+
 ## Key entities
 | Entity | Description |
 |---|---|
 | **Thread summary** | The id, sender, subject, list headers, a snippet, starred/Important flags and the labels, all read through `MailProvider` |
-| **Category** | `key`, `label`, `description`, `archive`, from the deployment config |
+| **Deployment** | `deployments/<name>/`: target + policy + schedule (+ filter lock). One per Gmail account |
+| **Category** | `key`, `label`, optional `description`, `archive`, optional `query` (from `gmailQuery` or a compiled `filter`). Built from `policy.json` |
+| **Schedule** | Cron, time zone, the derived trigger list and a readable description |
+| **Filter lock** | English filter → Gmail query, explanation, model, time. Generated and reviewable |
 | **Learned rule** | A (sender or domain) → (category or Keep) pair, stored as a Script Property |
 | **Teaching label** | An `AI/Mark/*` label: a one-time instruction, removed once it's been handled |
 | **Run report** | The run ID, dry-run flag, counters, metrics, warnings, errors and per-thread decisions |
@@ -183,6 +237,8 @@ There's one `AI/Mark/<Category>` label for each configured category except Needs
 | SC-2 | Junk precision | ≥ 95% | `1 - rescued/quarantined` over all time. `quarantined` counts automatic decisions (Claude and learned rules). Mail the owner taught (`taught`) is excluded |
 | SC-3 | Inbox reduction | ≥ 50% | `archived/scanned`, logged per run |
 | SC-4 | Cost and runtime | < $1/month per account; < 6 min per run | Token usage logged per run; the time budget. Rule hits skip Claude and lower the cost |
+| SC-6 | Deployable by anyone | Clone → dry run with only the three files, an API key and `setup()` | Following the README quickstart on a new account. No edits under `src/` |
+| SC-7 | Config errors caught early | 100% of invalid inputs are rejected before `clasp push` | Validator unit tests. `deploy` always validates first |
 | SC-5 | Teach once | A taught sender never needs teaching again | After a sender is taught, none of their later mail lands in Needs-Review or the wrong category (seen in `rule.<Category>` hits and decision logs) |
 
 ## Edge cases
@@ -191,6 +247,10 @@ There's one `AI/Mark/<Category>` label for each configured category except Needs
 - **A teaching label added to mail already in Trash:** it isn't found. Label searches exclude Trash.
 - **Rule storage:** Script Properties allow 500 KB in total, which is roughly thousands of rules. That's enough for one person's mailbox.
 - **Teaching in dry run:** rules apply in memory for that run's log only. Nothing is persisted.
+- **A translated filter that's too broad:** it files mail the English didn't mean. Mitigations: the query is shown at deploy, `previewFilters()`, dry run, guardrails first, and `AI/Mark/*` corrections beat filters. A filter can quarantine only if it's on Junk, and even then never trash.
+- **The model guesses a company's sending domain wrong:** the filter just matches less, and that mail falls through to the model. Fix it by editing the English or switching to `gmailQuery`.
+- **A schedule changed but the old trigger never fires** (e.g. the script was disabled): run `setup()`.
+- **Deleting the lock file:** the next deploy translates again, and the queries may differ. Review them.
 
 ## Clarifications (session 2026-12-27)
 - **Q:** Runtime? **A:** Google Apps Script, one deployment per account with `clasp`.
@@ -199,10 +259,13 @@ There's one `AI/Mark/<Category>` label for each configured category except Needs
 - **Q:** OTPs? **A:** No guardrail.
 - **Q:** Receipts? **A:** The LLM decides.
 - **Q:** Where is review done? **A:** In Gmail, using action labels.
-- **Q:** How often does it run? **A:** One daily batch, at **11 PM IST** (`triggerHour: 23`, `timeZone: Asia/Kolkata`).
+- **Q:** How often does it run? **A:** One daily batch, at **11 PM IST**. Since v1.2 that is `schedule.json`: `{"cron": "0 23 * * *", "timeZone": "Asia/Kolkata"}`.
 - **Q:** Logging? **A:** Execution log, dry run, and an email only on errors.
 - **Q:** What does rescue do? **A:** Restore to the inbox and mark unread. Keep `AI/Processed`. Don't allowlist the sender.
 - **Q:** Where do categories live? **A:** In the deployment config, not a Sheet. Promotions and Social were added.
 - **Q:** How should corrections carry over to similar mail? **A:** Use teaching labels. `AI/Mark/Junk` blocks the sender; `AI/Mark/Junk-Domain` blocks the domain.
 - **Q:** Which existing mail is swept when a rule is learned? **A:** Only mail in the inbox or `AI/Needs-Review`. Archived or filed mail is left alone.
 - **Q:** Which other teaching labels? **A:** `AI/Mark/Keep` (allowlist) and `AI/Mark/<Category>` (re-file). No few-shot examples, and no unblock label.
+- **Q:** What must someone who clones the repo provide? **A:** Three things: scriptId, labels with definitions, and the schedule. Everything else has engine defaults. *(v1.2)*
+- **Q:** Should the deterministic rules be Gmail syntax or structured fields? **A:** Both. Plain English is translated into a Gmail search query at setup (deploy) time so runs stay deterministic and cheap, and a raw `gmailQuery` is accepted too. *(v1.2)*
+- **Q:** File layout? **A:** Three files per deployment, scaffolded by `npm run new`, with a JSON Schema for each. *(v1.2)*

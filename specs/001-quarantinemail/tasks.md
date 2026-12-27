@@ -1,10 +1,10 @@
-# Tasks: QuarantineMail v1.1
+# Tasks: QuarantineMail v1.2
 
 `[P]` means the task can run in parallel with the others in its phase. `[x]` means done.
 
 ## Phase 1 – Setup
-- [x] T001 Scaffold: `package.json`, `tsconfig.json`, esbuild `scripts/build.mjs`, `appsscript.json`, `.gitignore`
-- [x] T002 Multi-account deploy script `scripts/deploy.mjs` and `accounts/example/account.json`
+- [x] T001 Scaffold: `package.json`, `tsconfig.json`, esbuild build, `appsscript.json`, `.gitignore`
+- [x] T002 Multi-account deploy (v1.1 `accounts/`; replaced by `deployments/` in T030)
 
 ## Phase 2 – Foundations
 - [x] T003 [P] `src/types.ts`, plus `src/config.ts` (defaults, merge, validate)
@@ -43,8 +43,23 @@
 
 ## Phase 6c – Schedule
 - [x] T027 Daily trigger at 11 PM IST: `timeZone: Asia/Kolkata` in `appsscript.json`, `triggerHour: 23` as the default and in the account config
-- [ ] T028 Manual: run `npm run deploy -- <account>` and `setup()`, then confirm the trigger under Apps Script → Triggers
+- [ ] T028 Manual: run `npm run deploy -- <name>` and `setup()`, then confirm the trigger under Apps Script → Triggers
+
+## Phase 6d – Deployable by anyone (US9, US10)
+- [x] T030 Restructure `src/` into `core/` (engine), `config/` (contract), `gas/` (Apps Script), `cli/` (tooling). Remove `accounts/`, `scripts/build.mjs`, `scripts/deploy.mjs`
+- [x] T031 `src/config`: `target.ts`, `policy.ts` (`buildConfig`: prefix, reserved categories, defaults, path-aware errors), `schedule.ts` (cron subset, time zone), `deployment.ts`, `check.ts`
+- [x] T032 Engine changes: `labelPrefix`, optional `description` (filter-only labels), `llmCategories`, `searchThreadIds`, `core/filters.ts`, and the filter stage in `run.ts` (guardrails → rules → filters → LLM)
+- [x] T033 English filters: `config/filterCompiler.ts`, `config/gmailQuery.ts`, `cli/compile.ts` (SDK, structured output, refusal fallback), `filters.lock.json`
+- [x] T034 Apps Script: build-injected `__QM_CONFIG__` and `__QM_SCHEDULE__`, `gas/triggers.ts` (install and sync from schedule), `runScheduled`, `previewFilters`, manifest time zone from schedule
+- [x] T035 CLI: `scripts/qm.mjs` launcher; `new`, `validate`, `compile`, `build`, `deploy`, `list`; npm scripts
+- [x] T036 `deployments/example/` (three files), `schema/*.schema.json`, `.gitignore` for `deployments/*`; migrated the local v1.1 account (same scriptId, 23:00 Asia/Kolkata, same labels, no filters)
+- [x] T037 Tests: `tests/deployment.test.ts`, plus fixtures so engine tests don't depend on `deployments/`
+- [ ] T038 Manual: `npm run deploy -- <name>`, then run `setup()` and check the trigger list matches `validate`'s schedule
+- [ ] T039 Manual: add an English `filter` to a label, deploy (with `ant auth login` or `ANTHROPIC_API_KEY`), review `filters.lock.json`, run `previewFilters()`, then check `filter.<Label>` counters in a dry run
+- [ ] T040 Manual: change `schedule.json` (e.g. `30 7,19 * * *`), redeploy without running `setup()`, then confirm the next scheduled run logs "schedule changed" and the triggers update
+- [ ] T041 Manual (fresh-eyes check for SC-6): someone else follows the README quickstart on a new Gmail account without editing `src/`
 
 ## Phase 7 – Docs
 - [x] T021 `README.md`: pitch, pipeline diagram, per-account setup
 - [x] T029 Specs updated for v1.1: spec (US8, FR-009–FR-019, SC-5, edge cases), plan (run order, modules, risks, test map), constitution amended to 1.1.0, README daily use
+- [x] T042 Specs updated for v1.2: constitution 1.2.0 (II, IV, new VII), spec (US9, US10, FR-021–FR-030, SC-6, SC-7), plan (layering, modules, compliance, test map), README quickstart for anyone

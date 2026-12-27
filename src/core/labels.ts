@@ -13,9 +13,9 @@ export function requiredLabels(c: QMConfig): string[] {
   return Array.from(new Set(names));
 }
 
-/** Every label this system owns (used to tell user labels apart). */
-export function isSystemOwnedLabel(name: string): boolean {
-  return name === "AI" || name.startsWith("AI/");
+/** Every label this system owns sits under the prefix (used to tell user labels apart). */
+export function isSystemOwnedLabel(name: string, prefix: string): boolean {
+  return name === prefix.replace(/\/$/, "") || name.startsWith(prefix);
 }
 
 export function ensureAndVerifyLabels(provider: MailProvider, c: QMConfig) {

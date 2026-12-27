@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG } from "../src/config";
-import { blockableDomain, lookupRule } from "../src/rules";
-import { runTriage, StateStore } from "../src/run";
+import { TEST_CONFIG } from "./fixtures";
+import { blockableDomain, lookupRule } from "../src/core/rules";
+import { runTriage, StateStore } from "../src/core/run";
 import { FakeProvider, fakeClaude, thread } from "./fakes";
 
 const ASTRO = "mails@sales.clickastro.com";
@@ -24,7 +24,7 @@ function world() {
 }
 
 const deps = (p: FakeProvider, http: any, state: StateStore, dryRun = false) => ({
-  provider: p, config: DEFAULT_CONFIG, dryRun, apiKey: "k", http, state, now: () => Date.parse("2026-12-27T17:30:00Z"),
+  provider: p, config: TEST_CONFIG, dryRun, apiKey: "k", http, state, now: () => Date.parse("2026-12-27T17:30:00Z"),
 });
 
 describe("rules helpers", () => {

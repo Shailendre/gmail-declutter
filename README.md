@@ -1,15 +1,49 @@
 # QuarantineMail
 
-**AI inbox triage for Gmail that quarantines junk and never deletes anything without your sign-off.**
+**AI inbox triage for Gmail that quarantines junk and never deletes anything without your sign-off. Clone it, fill in three files, deploy it to your own Google account.**
 
-QuarantineMail runs once a day inside your own Google account as an Apps Script project. On each run it:
+QuarantineMail runs on a schedule inside your own Google account as an Apps Script project. On each run it:
 1. applies deterministic safety rules
-2. asks Claude to sort the remaining new mail into real Gmail labels
-3. moves likely junk into `AI/To-Be-Reviewed-Junk`
+2. files mail matched by **your own filters** (plain English, compiled to Gmail searches)
+3. asks Claude to sort the remaining new mail into real Gmail labels
+4. moves likely junk into `AI/To-Be-Reviewed-Junk`
 
 You review that label in Gmail as you would any folder. Nothing goes to Trash until you put `AI/Approve-Delete` on it.
 
 > Built as a reference pattern for **human-in-the-loop AI agents working on high-stakes personal data**. The project follows Spec Kit: see the [constitution](.specify/memory/constitution.md), the [spec](specs/001-quarantinemail/spec.md), the [plan](specs/001-quarantinemail/plan.md) and the [tasks](specs/001-quarantinemail/tasks.md).
+
+## Quickstart: three inputs, one deploy
+
+| You provide | File | Example |
+|---|---|---|
+| **1. Which script** | `deployments/<name>/target.json` | `{"scriptId": "1W8…"}` |
+| **2. Your labels and what they mean** | `deployments/<name>/policy.json` | `{"name": "Receipts", "description": "…", "filter": "Order emails from Amazon and Swiggy"}` |
+| **3. When it runs** | `deployments/<name>/schedule.json` | `{"cron": "0 23 * * *", "timeZone": "Asia/Kolkata"}` |
+
+Everything else (the guardrails, the quarantine, review labels, teaching, dry run, alerts) is the engine. It's the same for everyone and you don't edit it.
+
+**Prerequisites:** Node 18 or later; a Claude API key ([Claude Console](https://platform.claude.com)); the [Apps Script API turned on](https://script.google.com/home/usersettings) for your Google account.
+
+```bash
+git clone <this repo> && cd gmail-declutter
+npm install
+npm run new -- personal        # asks for Script ID, cron and time zone; copies the example policy
+#   edit deployments/personal/policy.json   (your labels)
+npm run validate -- personal   # checks all three files, shows exactly what will run
+npx clasp login                # as the Gmail account this deployment is for
+npm run deploy -- personal     # translates English filters, bundles, pushes
+```
+
+To get the **Script ID**: signed in as the target Gmail account, create a project at [script.google.com](https://script.google.com), then copy it from **Project Settings → IDs**.
+
+Then, in the Apps Script editor (the deploy prints the link):
+1. **Project Settings → Script properties**: add `ANTHROPIC_API_KEY`. You do this once, and the key never goes into a file in the repo.
+2. Run **`setup()`** and grant the permissions. It creates the labels, installs your schedule's triggers, and does a **dry run**.
+3. Read the log under **Executions**. If you used filters, run **`previewFilters()`** too. When the decisions look right, run **`goLive()`**.
+
+For more Gmail accounts, add more deployments (`npm run new -- work`) and repeat. Each one is independent.
+
+**Changing things later:** edit a file and run `npm run deploy` again. Label and policy changes take effect on the next run. A new schedule is picked up by the next scheduled run, or right away if you run `setup()`.
 
 ## How it works
 
@@ -19,11 +53,13 @@ flowchart LR
   B -- protected --> P[AI/Processed only<br/>stays in Inbox<br/>never sent to LLM]
   B -- not protected --> L{Learned rule?<br/>from AI/Mark/* labels}
   L -- yes --> K
-  L -- no --> C[Extract headers +<br/>500-char snippet]
+  L -- no --> F{Your policy filter?<br/>Gmail query, no LLM}
+  F -- match --> K
+  F -- no --> C[Extract headers +<br/>500-char snippet]
   C --> D[Claude Haiku<br/>structured JSON]
   D -->|Junk ≥ 0.85| J[AI/To-Be-Reviewed-Junk<br/>archived]
   D -->|low confidence / error| R[AI/Needs-Review<br/>stays in Inbox]
-  D -->|other category| K[AI/Receipts, AI/Newsletters, …<br/>archive per config]
+  D -->|other category| K[AI/Receipts, AI/Newsletters, …<br/>archive per policy.json]
   J --> H{You review in Gmail}
   H -->|add AI/Approve-Delete| T[Next run: Move to Trash<br/>30-day recovery]
   H -->|add AI/Rescue| I[Next run: back to Inbox, unread]
@@ -33,54 +69,81 @@ flowchart LR
 
 | Principle | How it's enforced |
 |---|---|
-| No silent data loss | A `trash` operation is created in only one place (`src/actions.ts`). The Gmail provider also re-checks the live thread for `AI/Approve-Delete` before trashing. Both are unit-tested. Nothing is ever purged. |
-| Guardrails before the model | Protected threads skip the LLM entirely. |
+| No silent data loss | A `trash` operation is created in only one place (`src/core/actions.ts`). The Gmail provider also re-checks the live thread for `AI/Approve-Delete` before trashing. Both are unit-tested. Nothing is ever purged. |
+| Guardrails before the model | Protected threads skip the LLM entirely. Order: guardrails, then learned rules, then your filters, then Claude. |
 | When unsure, leave it for review | Low confidence, an unknown category, a refusal or an API error leads to `AI/Needs-Review`. Errored threads are retried on the next run. |
 | Send the LLM as little as possible | Only From, Subject, list headers and a 500-character snippet with links removed. The API key lives in Script Properties. |
 | Failures are visible | Every run has a run ID, counters, HTTP diagnostics and label verification. Any error sends one alert email. |
 | Dry run comes first | New deployments only log until you run `goLive()`. |
+| Configuration is data | Your three files can't switch off any of the above: Junk is always archived, never auto-trashed, and Needs-Review always exists. |
 
-### Default categories (`src/config.ts`)
-| Category | Label | Archived? |
-|---|---|---|
-| Receipts | `AI/Receipts` | no |
-| Newsletters | `AI/Newsletters` | yes |
-| Alerts | `AI/Alerts` | no |
-| Promotions | `AI/Promotions` | yes |
-| Social | `AI/Social` | yes |
-| Needs-Review | `AI/Needs-Review` | no |
-| Junk | `AI/To-Be-Reviewed-Junk` | yes |
+## The three inputs in detail
 
-The run also uses these action and state labels: `AI/Processed`, `AI/Approve-Delete` and `AI/Rescue`. Teaching labels go under `AI/Mark/` (see Daily use).
+### 1. `target.json`
+```json
+{ "scriptId": "1W8…your Script ID…" }
+```
 
-## Setup (once per Gmail account)
+### 2. `policy.json`: your labels
+Each label becomes `<labelPrefix><name>` (`AI/Receipts`) and needs **at least one** way in:
 
-**Prerequisites:**
-- Node 20 or later
-- a Claude API key from the Claude Console
-- the [Apps Script API turned on](https://script.google.com/home/usersettings) for each Google account
+| Field | Meaning | Decided by | Cost per run |
+|---|---|---|---|
+| `description` | What belongs here, in plain English | Claude reads it while classifying | a few cents a month |
+| `filter` | A rule in plain English, e.g. *"Order and delivery mails from Swiggy, Zomato and Amazon"* | **Translated once at deploy time** into a Gmail search, then run exactly as written | free |
+| `gmailQuery` | A Gmail search you write yourself, e.g. `from:(linkedin.com) -subject:(invitation)` | Run exactly as written | free |
 
-Then:
+```json
+{
+  "labelPrefix": "AI/",
+  "labels": [
+    { "name": "Receipts", "archive": false,
+      "description": "Purchase receipts, invoices, order/shipping confirmations, bills.",
+      "filter": "Order, payment, invoice and delivery emails from Amazon, Flipkart, Swiggy, Zomato and Uber" },
+    { "name": "Social", "archive": true,
+      "description": "Notifications from social networks and forums.",
+      "gmailQuery": "from:(linkedin.com OR facebookmail.com OR reddit.com)" },
+    { "name": "OTP", "archive": true, "gmailQuery": "subject:(OTP OR \"verification code\")" }
+  ],
+  "junk":   { "label": "To-Be-Reviewed-Junk", "threshold": 0.85 },
+  "review": { "label": "Needs-Review" },
+  "allowlist": ["@mybank.com", "boss@work.com"]
+}
+```
+- **`description` + `filter` together:** the filter catches the obvious mail for free, and Claude fills the label with whatever the filter misses.
+- **A label with only a filter or `gmailQuery`** (like `OTP` above) is never offered to Claude.
+- **If two filters match the same thread,** the label listed first wins.
+- **English filters** are translated with Claude Opus 5.5 when you deploy. Only the label name, its description and the filter text are sent, never email. This needs credentials on your machine: run `ant auth login`, or export the same `ANTHROPIC_API_KEY`.
+  - Each result is printed and saved to `deployments/<name>/filters.lock.json` for you to review. It's reused until you change the English (`npm run compile -- --force` redoes them all).
+  - Translating guesses senders' domains, so check the queries. `previewFilters()` in Apps Script shows what each one matches.
+- **`junk` and `review`** are engine-owned. You can rename them, reword them and set the junk threshold. A `junk.filter` or `junk.gmailQuery` sends matches to quarantine, never to Trash.
+- **Optional sections, with defaults:**
+  - `guardrails`: `contacts`, `repliedTo`, `important`
+  - `classifier`: `model` (default `claude-haiku-5-5`), `effort`, `minConfidence`, `snippetChars`, `batchSize`
+  - `filterCompiler.model`
+  - `limits`: `lookbackDays`, `maxThreadsPerRun`, `sweepLimit`, `staleDays`, `timeBudgetSeconds`
+- Every field is documented in [`schema/policy.schema.json`](schema/policy.schema.json), so your editor will autocomplete and flag mistakes.
+- **Reserved names** you can't use for your own labels: `Junk`, `Needs-Review`, `Keep`, `Junk-Domain`, `Processed`, `Approve-Delete`, `Rescue` and `Mark`.
 
-1. **Install and test.**
-   ```bash
-   npm install
-   npm test
-   ```
-2. **Create the script.** Signed in as the target Gmail account, go to [script.google.com](https://script.google.com) and create a new project. Copy its **Script ID** from Project Settings.
-3. **Add the account.**
-   ```bash
-   cp -r accounts/example accounts/personal   # gitignored
-   ```
-   Paste the `scriptId` into `accounts/personal/account.json`. Optionally override config (`allowlist`, `triggerHour`, `categories`, `model`, and so on) under `"config"`.
-4. **Deploy.** `npx clasp login`, then `npm run deploy -- personal`.
-   - Each account is a different Google login, so run `clasp login` again when you switch accounts.
-   - Set `timeZone` in `appsscript.json` to your own zone so the trigger hour matches your local time.
-5. **Add the API key.** In the Apps Script editor, go to **Project Settings → Script properties** and add `ANTHROPIC_API_KEY`.
-6. **Run `setup()`** from the editor and grant the permissions. It creates and verifies the labels, sets `DRY_RUN=true`, installs the daily trigger, and runs a first dry run.
-7. **Read the dry-run log** under **Executions**. When the decisions look right, run **`goLive()`**.
+The [example policy](deployments/example/policy.json) ships these labels: Receipts and Alerts stay in the Inbox, while Newsletters, Promotions and Social are archived. Needs-Review and quarantine are always added.
 
-Repeat steps 2–7 for each additional account, e.g. `accounts/work`.
+### 3. `schedule.json`: when it runs
+```json
+{ "cron": "0 23 * * *", "timeZone": "Asia/Kolkata" }
+```
+Apps Script has clock triggers, not real cron, so the cron is limited to what those triggers can do:
+
+| Cron | Meaning |
+|---|---|
+| `0 23 * * *` | every day at 23:00 |
+| `30 7,19 * * *` | every day at 07:30 and 19:30 |
+| `0 9 * * MON-FRI` | weekdays at 09:00 |
+| `0 */4 * * *` | every 4 hours (also 1, 2, 6, 8, 12) |
+| `@daily`, `@hourly`, `@weekly` | shortcuts |
+
+- Day-of-month and month must be `*`.
+- Google fires each trigger within about 15 minutes of the requested time.
+- `timeZone` is any IANA zone: `Asia/Kolkata`, `Europe/London`, `America/New_York`.
 
 ### Daily use
 **Review quarantine** in `AI/To-Be-Reviewed-Junk`:
@@ -103,13 +166,14 @@ Repeat steps 2–7 for each additional account, e.g. `accounts/work`.
 - If an email carries several marks, the safest one wins: Keep beats a category, which beats Junk.
 - Run `listRules()` to see what's been learned. To forget a rule, delete its `QM_RULE_S:<email>` or `QM_RULE_D:<domain>` entry under **Project Settings → Script properties**, or teach the opposite label.
 
-### Entry points
+### Entry points (Apps Script editor)
 | Function | What it does |
 |---|---|
-| `setup()` | Creates labels, installs the trigger, runs a first dry run |
-| `runDaily()` | The daily batch (run by the trigger) |
+| `setup()` | Creates labels, installs the triggers from `schedule.json`, runs a first dry run |
+| `runScheduled()` | One triage run (what the triggers call). It also applies a changed schedule after a redeploy |
+| `previewFilters()` | Shows what each filter matches in the last 30 days of Inbox mail. Changes nothing |
 | `goLive()` / `goDry()` | Turns dry run off or on |
-| `status()` | Shows dry-run state, key presence, last run, cumulative counters, rule count and triggers |
+| `status()` | Shows dry-run state, key presence, last run, cumulative counters, rule count, schedule and triggers |
 | `listRules()` | Lists learned sender and domain rules |
 
 ## Observability and metrics
@@ -127,13 +191,27 @@ Each run logs a JSON summary to the execution log, followed by one line per deci
 ## Known trade-offs
 - **Receipts and invoices are classified by the LLM, with no hard rule.** A misread receipt still only ends up in quarantine, never in Trash, but check quarantine before you approve deletions.
 - **OTPs and security codes have no guardrail.** They expire quickly, so this was a deliberate choice.
-- **Gmail marks many promotions Important,** and Important mail is protected. If too much stays in your inbox, set `"protectImportant": false`.
-- **The contacts guardrail needs the People advanced service.** It's declared in `appsscript.json`. If the service is unavailable, the check is skipped with a warning.
+- **English filters are only as good as their translation.** The query is shown to you at deploy time, saved for review, and checked by `previewFilters()` and the dry run. If it's wrong, edit the English or write a `gmailQuery`.
+- **Gmail marks many promotions Important,** and Important mail is protected. If too much stays in your inbox, set `"guardrails": {"important": false}` in `policy.json`.
+- **The contacts guardrail needs the People advanced service.** It's declared in the manifest (`src/gas/appsscript.json`). If the service is unavailable, the check is skipped with a warning.
+
+## Project layout
+```
+deployments/example/     the three input files (template for `npm run new`)
+deployments/<name>/      your deployments (gitignored) + generated filters.lock.json
+schema/                  JSON Schemas for the three files
+src/core/                the engine: pure, no personal values, no Apps Script globals
+src/config/              the deployment contract: validate the three files → engine config
+src/gas/                 Apps Script adapter: entry points, Gmail, triggers
+src/cli/                 new / validate / compile / build / deploy
+scripts/qm.mjs           runs the CLI (esbuild, no extra runtime)
+```
+All Gmail access goes through `src/core/provider/MailProvider.ts`, so Outlook or IMAP providers can be added later without touching the pipeline.
 
 ## Development
 ```bash
-npm test            # Vitest: pure modules + a run against an in-memory Gmail fake
+npm test                     # Vitest: engine, config contract, and runs against an in-memory Gmail fake
 npm run typecheck
-npm run build       # dist/Code.js (default config)
+npm run build -- <name>      # dist/<name>/ without pushing
+npm run qm -- help
 ```
-The code is under `src/`. All Gmail access goes through `src/provider/MailProvider.ts`, so Outlook or IMAP providers can be added later without touching the pipeline.

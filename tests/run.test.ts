@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG } from "../src/config";
-import { runTriage, StateStore, STATE_KEYS } from "../src/run";
+import { TEST_CONFIG } from "./fixtures";
+import { runTriage, StateStore, STATE_KEYS } from "../src/core/run";
 import { FakeProvider, fakeClaude, thread } from "./fakes";
 
 function memState(init: Record<string, string> = {}): StateStore & { data: Record<string, string> } {
@@ -27,7 +27,7 @@ function setup() {
 
 const base = (p: FakeProvider, http: any, state = memState(), dryRun = false) => ({
   provider: p,
-  config: DEFAULT_CONFIG,
+  config: TEST_CONFIG,
   dryRun,
   apiKey: "test-key",
   http,
@@ -103,7 +103,7 @@ describe("runTriage", () => {
   it("auth errors: Needs-Review, not processed, one error, circuit breaker stops calls", () => {
     const { p } = setup();
     const claude = fakeClaude(() => ({ status: 401 }));
-    const report = runTriage({ ...base(p, claude.client), config: { ...DEFAULT_CONFIG, llmBatchSize: 1 } });
+    const report = runTriage({ ...base(p, claude.client), config: { ...TEST_CONFIG, llmBatchSize: 1 } });
     expect(claude.requests).toHaveLength(1); // stopped after the first fatal error
     expect(report.errors).toHaveLength(1);
     expect(report.errors[0]).toMatch(/auth \(HTTP 401\)/);
@@ -138,7 +138,7 @@ describe("runTriage", () => {
     let t = 0;
     const report = runTriage({
       ...base(p, claude.client),
-      config: { ...DEFAULT_CONFIG, llmBatchSize: 1, timeBudgetMs: 1000 },
+      config: { ...TEST_CONFIG, llmBatchSize: 1, timeBudgetMs: 1000 },
       now: () => (t += 300),
     });
     expect(report.counters.deferred).toBeGreaterThan(0);

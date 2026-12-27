@@ -20,6 +20,8 @@ export interface MailProvider {
   findUpdatedProcessedThreads(processedLabel: string, since: Date, limit: number): ThreadSummary[];
   findThreadsWithLabel(label: string, limit: number): ThreadSummary[];
   countThreads(query: string, cap: number): number;
+  /** Thread ids matching a Gmail search query (policy filters). */
+  searchThreadIds(query: string, limit: number): string[];
   /**
    * Threads from a sender (exact address) or a domain (incl. subdomains) that are
    * still in the Inbox or carry `orLabel`. Used to sweep existing mail when a rule is learned.

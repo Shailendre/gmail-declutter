@@ -40,7 +40,7 @@ export function checkProtection(
 ): ProtectionReason | null {
   if (t.isStarred) return "starred";
   if (c.protectImportant && t.isImportant) return "important";
-  if (t.labels.some((l) => !isSystemOwnedLabel(l))) return "user-label";
+  if (t.labels.some((l) => !isSystemOwnedLabel(l, c.labelPrefix))) return "user-label";
   if (t.fromEmail && isAllowlisted(t.fromEmail, c.allowlist)) return "allowlist";
   if (t.fromEmail && ctx.isKept?.(t.fromEmail)) return "learned-keep";
   if (c.useContacts && ctx.contacts && ctx.contacts.has(t.fromEmail)) return "contact";

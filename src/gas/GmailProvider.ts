@@ -1,6 +1,6 @@
-import { LabelReport, MailProvider } from "./MailProvider";
-import { ThreadSummary } from "../types";
-import { parseEmailAddress } from "../extract";
+import { LabelReport, MailProvider } from "../core/provider/MailProvider";
+import { ThreadSummary } from "../core/types";
+import { parseEmailAddress } from "../core/extract";
 
 type Thread = GoogleAppsScript.Gmail.GmailThread;
 type Label = GoogleAppsScript.Gmail.GmailLabel;
@@ -127,6 +127,13 @@ export class GmailProvider implements MailProvider {
 
   countThreads(query: string, cap: number): number {
     return GmailApp.search(query, 0, cap).length;
+  }
+
+  searchThreadIds(query: string, limit: number): string[] {
+    return GmailApp.search(query, 0, limit).map((t) => {
+      this.threadCache.set(t.getId(), t);
+      return t.getId();
+    });
   }
 
   loadContactEmails(): Set<string> | null {

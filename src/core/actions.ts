@@ -1,5 +1,4 @@
-import { categoryByKey } from "./config";
-import { JUNK, Op, QMConfig, ThreadSummary } from "./types";
+import { JUNK, Op, QMConfig, ThreadSummary, categoryByKey } from "./types";
 
 export interface ActionPlan {
   ops: Op[];

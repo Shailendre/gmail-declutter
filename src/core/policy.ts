@@ -1,5 +1,4 @@
-import { categoryByKey } from "./config";
-import { JUNK, NEEDS_REVIEW, Op, QMConfig, ThreadSummary, Verdict } from "./types";
+import { JUNK, NEEDS_REVIEW, Op, QMConfig, ThreadSummary, Verdict, categoryByKey } from "./types";
 
 /**
  * Pure mapping from a classification to thread operations.

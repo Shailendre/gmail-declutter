@@ -1,15 +1,25 @@
+/**
+ * One label the engine can file mail under. Built from the deployment's
+ * policy.json by src/config; the core never hard-codes any of these.
+ */
 export interface CategoryDef {
-  /** Value the model returns, e.g. "Receipts". */
+  /** Stable key; the value the model returns, e.g. "Receipts". */
   key: string;
   /** Full Gmail label name, e.g. "AI/Receipts". */
   label: string;
-  /** Definition shown to the model. */
-  description: string;
+  /** Definition shown to the model. Absent = filter-only label the model never picks. */
+  description?: string;
   /** Archive (remove from Inbox) after labelling. */
   archive: boolean;
+  /** Deterministic Gmail search query, matched before the model is asked. */
+  query?: string;
+  /** Where `query` came from: written by hand, or compiled from an English filter. */
+  querySource?: "gmailQuery" | "filter";
 }
 
 export interface QMConfig {
+  /** Every label the engine owns starts with this, e.g. "AI/". */
+  labelPrefix: string;
   model: string;
   effort: "low" | "medium" | "high";
   maxTokens: number;
@@ -30,7 +40,6 @@ export interface QMConfig {
   useRepliedTo: boolean;
   /** Gmail auto-marks many promos Important; turn off if too much is protected. */
   protectImportant: boolean;
-  triggerHour: number;
   labels: {
     processed: string;
     approveDelete: string;
@@ -40,8 +49,18 @@ export interface QMConfig {
   };
 }
 
+/** Reserved category keys. Their label names are configurable; the keys are not. */
 export const JUNK = "Junk";
 export const NEEDS_REVIEW = "Needs-Review";
+
+export function categoryByKey(c: QMConfig, key: string): CategoryDef | undefined {
+  return c.categories.find((x) => x.key === key);
+}
+
+/** Categories the model may choose from (those with a description). */
+export function llmCategories(c: QMConfig): CategoryDef[] {
+  return c.categories.filter((x) => !!x.description);
+}
 
 export interface ThreadSummary {
   id: string;

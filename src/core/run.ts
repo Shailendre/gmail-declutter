@@ -2,14 +2,14 @@ import { planReviewActions } from "./actions";
 import { classifyBatch, HttpBatchClient, isFatal } from "./classifier";
 import { executeOps, describeOp } from "./executor";
 import { buildLlmInput } from "./extract";
+import { matchFilters } from "./filters";
 import { checkProtection } from "./guardrails";
 import { ensureAndVerifyLabels } from "./labels";
 import { Decision, planForCategory, planForError, planForKeep, planForProtected, planForVerdict } from "./policy";
 import { isKept, lookupRule, Rules, rulesFromProperties, SENDER_PREFIX, DOMAIN_PREFIX } from "./rules";
 import { applyRuleChange, collectTeachItems, markLabels, ruleFor } from "./teach";
 import { MailProvider } from "./provider/MailProvider";
-import { categoryByKey } from "./config";
-import { JUNK, NEEDS_REVIEW, Op, QMConfig, RunReport, ThreadSummary } from "./types";
+import { JUNK, NEEDS_REVIEW, Op, QMConfig, RunReport, ThreadSummary, categoryByKey } from "./types";
 
 export interface StateStore {
   get(key: string): string | null;
@@ -190,24 +190,36 @@ export function runTriage(deps: RunDeps): RunReport {
   counters.scanned = candidates.length;
   counters.reclassified = updated.filter((t) => fresh.every((f) => f.id !== t.id)).length;
 
-  // 5. Guardrails, then learned rules, before any LLM call.
+  // 5. Deterministic before probabilistic: guardrails, then learned rules,
+  //    then policy filters (Gmail queries), and only then the model.
+  const filterHits = matchFilters(provider, c, new Set(candidates.map((t) => t.id)), (key, msg) =>
+    addError(`policy filter for ${key} failed (check its gmailQuery / filter): ${msg}`),
+  );
   const toClassify: ThreadSummary[] = [];
   for (const t of candidates) {
     if (outOfTime()) break;
     const reason = checkProtection(t, c, guardCtx());
     const rule = reason ? null : lookupRule(rules, t.fromEmail);
+    const filterKey = reason || rule ? undefined : filterHits.get(t.id);
+    let d: Decision | null = null;
     if (reason) {
       apply(t, planForProtected(t, c, reason));
       inc(counters, `protected.${reason}`);
     } else if (rule && categoryByKey(c, rule.category)) {
-      const d = planForCategory(t, rule.category, c, `rule: ${rule.source} -> ${rule.category}`);
-      const res = apply(t, d);
+      d = planForCategory(t, rule.category, c, `rule: ${rule.source} -> ${rule.category}`);
       inc(counters, `rule.${rule.category}`);
+    } else if (filterKey) {
+      const src = categoryByKey(c, filterKey)!.querySource === "filter" ? "english filter" : "gmailQuery";
+      d = planForCategory(t, filterKey, c, `policy filter (${src}) -> ${filterKey}`);
+      inc(counters, `filter.${filterKey}`);
+    } else {
+      toClassify.push(t);
+    }
+    if (d) {
+      const res = apply(t, d);
       if (d.category === JUNK && !t.labels.includes(junkLabel) && res.failures.length === 0) {
         inc(counters, "quarantined");
       }
-    } else {
-      toClassify.push(t);
     }
   }
 

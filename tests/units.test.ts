@@ -1,26 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, mergeConfig, validateConfig } from "../src/config";
-import { checkProtection, isAllowlisted } from "../src/guardrails";
-import { buildLlmInput, compactText, parseEmailAddress } from "../src/extract";
-import { buildRequest, parseResponse } from "../src/classifier";
-import { planForError, planForProtected, planForVerdict, resolveCategory } from "../src/policy";
-import { planReviewActions } from "../src/actions";
+import { validateConfig } from "../src/config/policy";
+import { TEST_CONFIG } from "./fixtures";
+import { checkProtection, isAllowlisted } from "../src/core/guardrails";
+import { buildLlmInput, compactText, parseEmailAddress } from "../src/core/extract";
+import { buildRequest, parseResponse } from "../src/core/classifier";
+import { planForError, planForProtected, planForVerdict, resolveCategory } from "../src/core/policy";
+import { planReviewActions } from "../src/core/actions";
 import { thread } from "./fakes";
 
-const c = DEFAULT_CONFIG;
+const c = TEST_CONFIG;
 const noCtx = { contacts: new Set<string>(), hasRepliedTo: () => false };
 
 describe("config", () => {
   it("defaults are valid", () => expect(validateConfig(c)).toEqual([]));
-  it("rejects missing Junk / Needs-Review and non-AI labels", () => {
-    const bad = mergeConfig(c, { categories: [{ key: "X", label: "X", description: "", archive: false }] });
+  it("rejects missing Junk / Needs-Review and labels outside the prefix", () => {
+    const bad = { ...c, categories: [{ key: "X", label: "X", description: "", archive: false }] };
     const problems = validateConfig(bad);
     expect(problems.join()).toMatch(/Junk/);
     expect(problems.join()).toMatch(/Needs-Review/);
     expect(problems.join()).toMatch(/must start with "AI\/"/);
-  });
-  it("merges labels shallowly", () => {
-    expect(mergeConfig(c, { labels: { rescue: "AI/Save" } as any }).labels.processed).toBe("AI/Processed");
   });
 });
 

@@ -1,0 +1,45 @@
+{
+  "$schema": "../../schema/policy.schema.json",
+  "labelPrefix": "AI/",
+  "labels": [
+    {
+      "name": "Receipts",
+      "description": "Purchase receipts, invoices, order/shipping/delivery confirmations, bills, bank or tax documents.",
+      "filter": "Order, payment, invoice and delivery emails from Amazon, Flipkart, Swiggy, Zomato and Uber",
+      "archive": false
+    },
+    {
+      "name": "Newsletters",
+      "description": "Editorial newsletters and digests the user subscribed to (content, not sales).",
+      "archive": true
+    },
+    {
+      "name": "Alerts",
+      "description": "Account, security, service-status or calendar notifications that may need attention.",
+      "archive": false
+    },
+    {
+      "name": "Promotions",
+      "description": "Marketing from companies the user has a relationship with: sales, offers, product announcements.",
+      "archive": true
+    },
+    {
+      "name": "Social",
+      "description": "Notifications from social networks, forums and community platforms.",
+      "gmailQuery": "from:(linkedin.com OR facebookmail.com OR x.com OR quora.com OR reddit.com)",
+      "archive": true
+    }
+  ],
+  "junk": {
+    "label": "To-Be-Reviewed-Junk",
+    "description": "Unwanted bulk mail: spammy ads, cold sales outreach, unknown mailing lists, scams or phishing-looking mail.",
+    "threshold": 0.85
+  },
+  "review": {
+    "label": "Needs-Review",
+    "description": "Anything personal, ambiguous, or that does not clearly fit another category."
+  },
+  "allowlist": [],
+  "guardrails": { "contacts": true, "repliedTo": true, "important": true },
+  "classifier": { "model": "claude-haiku-5-5", "effort": "low", "minConfidence": 0.6 }
+}

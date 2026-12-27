@@ -1,4 +1,4 @@
-import { ClassifierError, ClassifyResult, QMConfig, Verdict } from "./types";
+import { ClassifierError, ClassifyResult, llmCategories, QMConfig, Verdict } from "./types";
 
 export const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
 export const ANTHROPIC_VERSION = "2026-10-21";
@@ -17,7 +17,7 @@ export interface HttpResponse {
 export type HttpBatchClient = (reqs: HttpRequest[]) => HttpResponse[];
 
 export function buildSystemPrompt(c: QMConfig): string {
-  const cats = c.categories.map((x) => `- ${x.key}: ${x.description}`).join("\n");
+  const cats = llmCategories(c).map((x) => `- ${x.key}: ${x.description}`).join("\n");
   return [
     "You triage email for one person. Pick the single best category for the email.",
     "",
@@ -35,7 +35,7 @@ export function verdictSchema(c: QMConfig) {
   return {
     type: "object",
     properties: {
-      category: { type: "string", enum: c.categories.map((x) => x.key) },
+      category: { type: "string", enum: llmCategories(c).map((x) => x.key) },
       confidence: { type: "number" },
       reason: { type: "string" },
     },
@@ -86,7 +86,7 @@ export function validateVerdict(raw: unknown, c: QMConfig): Verdict | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.category !== "string" || typeof r.confidence !== "number") return null;
-  if (!c.categories.some((x) => x.key === r.category)) return null;
+  if (!llmCategories(c).some((x) => x.key === r.category)) return null;
   if (!Number.isFinite(r.confidence)) return null;
   return {
     category: r.category,

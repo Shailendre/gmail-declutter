@@ -1,0 +1,258 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QuarantineMail policy (input 2 of 3)",
+  "description": "Your labels and how mail gets into them. Order matters for filters: the first matching label wins.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "labels"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "$comment": {
+      "type": "string"
+    },
+    "labelPrefix": {
+      "type": "string",
+      "default": "AI/",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9 _-]*(/[A-Za-z0-9][A-Za-z0-9 _-]*)*/$",
+      "description": "Every label the tool owns lives under this. Other labels count as yours and protect the thread."
+    },
+    "labels": {
+      "type": "array",
+      "maxItems": 30,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "description"
+            ]
+          },
+          {
+            "required": [
+              "filter"
+            ]
+          },
+          {
+            "required": [
+              "gmailQuery"
+            ]
+          }
+        ],
+        "not": {
+          "required": [
+            "filter",
+            "gmailQuery"
+          ]
+        },
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9 &._-]{0,39}$",
+            "description": "Label name under labelPrefix, e.g. Receipts -> AI/Receipts. Reserved: Junk, Needs-Review, Keep, Junk-Domain, Processed, Approve-Delete, Rescue, Mark."
+          },
+          "description": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 600,
+            "description": "Definition the model reads to decide if mail belongs here. Omit to make a filter-only label the model never picks."
+          },
+          "filter": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 400,
+            "description": "Plain-English rule. Translated once at deploy time into a Gmail search query (saved in filters.lock.json), then run deterministically with no model cost."
+          },
+          "gmailQuery": {
+            "type": "string",
+            "maxLength": 800,
+            "description": "Gmail search query you write yourself, e.g. from:(swiggy.in) subject:(order). Don't use in:, newer_than: or older_than: (the engine scopes queries to recent Inbox mail)."
+          },
+          "archive": {
+            "type": "boolean",
+            "default": false,
+            "description": "Remove from Inbox after labelling."
+          }
+        }
+      }
+    },
+    "junk": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The quarantine category (always archived; deleted only after you apply Approve-Delete).",
+      "properties": {
+        "label": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9 &._-]{0,39}$",
+          "default": "To-Be-Reviewed-Junk"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 600
+        },
+        "threshold": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "default": 0.85,
+          "description": "Model confidence needed to quarantine; below it mail goes to review."
+        },
+        "filter": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 400,
+          "description": "Plain-English rule. Translated once at deploy time into a Gmail search query (saved in filters.lock.json), then run deterministically with no model cost."
+        },
+        "gmailQuery": {
+          "type": "string",
+          "maxLength": 800,
+          "description": "Gmail search query you write yourself, e.g. from:(swiggy.in) subject:(order). Don't use in:, newer_than: or older_than: (the engine scopes queries to recent Inbox mail)."
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where uncertain mail and classifier errors go.",
+      "properties": {
+        "label": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9 &._-]{0,39}$",
+          "default": "Needs-Review"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 600
+        }
+      }
+    },
+    "allowlist": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}|[^@\\s]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,})$"
+      },
+      "description": "Senders never touched: \"a@b.com\" or \"@b.com\" (domain and subdomains)."
+    },
+    "guardrails": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contacts": {
+          "type": "boolean",
+          "default": true,
+          "description": "Protect mail from Google Contacts."
+        },
+        "repliedTo": {
+          "type": "boolean",
+          "default": true,
+          "description": "Protect senders you've written to."
+        },
+        "important": {
+          "type": "boolean",
+          "default": true,
+          "description": "Protect Gmail-Important threads."
+        }
+      }
+    },
+    "classifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string",
+          "default": "claude-haiku-5-5"
+        },
+        "effort": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "low"
+        },
+        "maxTokens": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 16000,
+          "default": 2048
+        },
+        "minConfidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.6,
+          "description": "Below this, a non-junk verdict goes to review."
+        },
+        "snippetChars": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4000,
+          "default": 500
+        },
+        "batchSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 10
+        }
+      }
+    },
+    "filterCompiler": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string",
+          "default": "claude-opus-5-5",
+          "description": "Model that translates English filters at deploy time."
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lookbackDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30,
+          "default": 2
+        },
+        "maxThreadsPerRun": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 200
+        },
+        "sweepLimit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500,
+          "default": 200
+        },
+        "staleDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 365,
+          "default": 30
+        },
+        "timeBudgetSeconds": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 330,
+          "default": 270
+        }
+      }
+    }
+  }
+}

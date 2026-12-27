@@ -1,20 +1,29 @@
 {
   "name": "quarantinemail",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Human-in-the-loop AI inbox triage for Gmail (Google Apps Script). Quarantine, never auto-delete.",
+  "description": "Human-in-the-loop AI inbox triage for Gmail on Google Apps Script. Configure three files (script, labels, schedule), deploy, never auto-delete.",
   "type": "module",
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "deploy": "node scripts/deploy.mjs",
+    "new": "node scripts/qm.mjs new",
+    "validate": "node scripts/qm.mjs validate",
+    "compile": "node scripts/qm.mjs compile",
+    "build": "node scripts/qm.mjs build",
+    "deploy": "node scripts/qm.mjs deploy",
+    "qm": "node scripts/qm.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@google/clasp": "^2.4.2",
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@google/clasp": "^3.4.1",
     "@types/google-apps-script": "^1.0.83",
-    "esbuild": "^0.24.0",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
     "typescript": "^5.6.0",
-    "vitest": "^2.1.0"
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

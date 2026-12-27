@@ -1,5 +1,5 @@
-import { LabelReport, MailProvider } from "../src/provider/MailProvider";
-import { ThreadSummary } from "../src/types";
+import { LabelReport, MailProvider } from "../src/core/provider/MailProvider";
+import { ThreadSummary } from "../src/core/types";
 
 export function thread(over: Partial<ThreadSummary> & { id: string }): ThreadSummary {
   return {
@@ -23,6 +23,9 @@ export class FakeProvider implements MailProvider {
   sentTo = new Set<string>();
   calls: string[] = [];
   updatedProcessed: string[] = [];
+  /** Fake Gmail search: query substring -> matching thread ids. */
+  searchResults = new Map<string, string[]>();
+  searches: string[] = [];
 
   add(t: ThreadSummary, inInbox = true) {
     this.threads.set(t.id, { ...t, labels: [...t.labels], inInbox, trashed: false, unread: false });
@@ -62,6 +65,14 @@ export class FakeProvider implements MailProvider {
   }
   countThreads() {
     return 0;
+  }
+  searchThreadIds(query: string, limit: number) {
+    this.searches.push(query);
+    for (const [needle, ids] of this.searchResults) {
+      if (needle === "THROW" && query.includes("THROW")) throw new Error("Invalid search query");
+      if (query.includes(needle)) return ids.filter((id) => this.threads.get(id)?.inInbox).slice(0, limit);
+    }
+    return [];
   }
   loadContactEmails() {
     return this.contacts;

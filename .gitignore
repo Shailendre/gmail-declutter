@@ -4,11 +4,11 @@ dist/
 coverage/
 *.tsbuildinfo
 
-# --- Per-account deployment config (contains Apps Script IDs and personal overrides) ---
-# Only the template is tracked; real accounts live in accounts/<name>/ locally.
-accounts/*
-!accounts/example/
-!accounts/example/account.json
+# --- Deployments: your three inputs (scriptId, policy, schedule) + compiled filters ---
+# Only the example is tracked. Your own deployments/<name>/ stay local.
+# (In a private fork you may choose to commit your policy.json.)
+deployments/*
+!deployments/example/
 
 # --- clasp (Apps Script CLI) ---
 .clasp.json
