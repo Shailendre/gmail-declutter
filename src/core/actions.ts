@@ -9,7 +9,7 @@ export interface ActionPlan {
 
 /**
  * Plans the human-approved actions found via action labels.
- * This is the ONLY place a `trash` op is created (Constitution I).
+ * One of the two places a `trash` op is created (Constitution I, path 1: approval).
  * A thread carrying both Rescue and Approve-Delete is rescued (safety wins).
  */
 export function planReviewActions(
@@ -39,7 +39,7 @@ export function planReviewActions(
     if (rescueIds.has(t.id)) continue; // rescue wins
     if (!t.labels.includes(c.labels.approveDelete)) continue; // defensive: label must be present
     plan.trashed.push(t.id);
-    plan.ops.push({ type: "trash", threadId: t.id, approvalLabel: c.labels.approveDelete });
+    plan.ops.push({ type: "trash", threadId: t.id, approvalLabel: c.labels.approveDelete, reason: "approved" });
   }
   return plan;
 }

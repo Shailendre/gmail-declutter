@@ -15,6 +15,8 @@ export interface CategoryDef {
   query?: string;
   /** Where `query` came from: written by hand, or compiled from an English filter. */
   querySource?: "gmailQuery" | "filter";
+  /** Opt-in retention: trash after this many days without a new message (Constitution I, path 2). */
+  trashAfterDays?: number;
 }
 
 export interface QMConfig {
@@ -40,12 +42,20 @@ export interface QMConfig {
   useRepliedTo: boolean;
   /** Gmail auto-marks many promos Important; turn off if too much is protected. */
   protectImportant: boolean;
+  retention: {
+    /** Days a thread carries the Expiring-Soon label before it may be trashed. */
+    warnDays: number;
+    /** Most threads trashed by retention in one run. */
+    maxPerRun: number;
+  };
   labels: {
     processed: string;
     approveDelete: string;
     rescue: string;
     /** Teaching labels live under this prefix, e.g. "AI/Mark/Junk". */
     markPrefix: string;
+    /** Warning shown before retention trashes a thread. */
+    expiring: string;
   };
 }
 
@@ -62,6 +72,11 @@ export function llmCategories(c: QMConfig): CategoryDef[] {
   return c.categories.filter((x) => !!x.description);
 }
 
+/** Categories with opt-in retention. */
+export function retentionCategories(c: QMConfig): CategoryDef[] {
+  return c.categories.filter((x) => !!x.trashAfterDays);
+}
+
 export interface ThreadSummary {
   id: string;
   /** Lower-cased sender address. */
@@ -74,6 +89,8 @@ export interface ThreadSummary {
   lastMessageDate: Date;
   isStarred: boolean;
   isImportant: boolean;
+  /** Thread is in the Inbox (unknown = treated as not in Inbox). */
+  inInbox?: boolean;
   /** All user-visible label names on the thread (Gmail system labels excluded). */
   labels: string[];
 }
@@ -105,14 +122,18 @@ export type ClassifyResult =
   | { ok: true; verdict: Verdict; inputTokens: number; outputTokens: number }
   | { ok: false; error: ClassifierError };
 
-/** Thread mutations. `trash` may only be produced by actions.planApprovals. */
+/**
+ * Thread mutations. `trash` may only be produced by actions.planReviewActions
+ * (approval) and retention.planRetention (configured retention). The provider
+ * re-checks `approvalLabel` on the live thread before trashing.
+ */
 export type Op =
   | { type: "addLabel"; threadId: string; label: string }
   | { type: "removeLabel"; threadId: string; label: string }
   | { type: "archive"; threadId: string }
   | { type: "moveToInbox"; threadId: string }
   | { type: "markUnread"; threadId: string }
-  | { type: "trash"; threadId: string; approvalLabel: string };
+  | { type: "trash"; threadId: string; approvalLabel: string; reason: "approved" | "expired" };
 
 export interface RunReport {
   runId: string;

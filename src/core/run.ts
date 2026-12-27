@@ -4,6 +4,7 @@ import { executeOps, describeOp } from "./executor";
 import { buildLlmInput } from "./extract";
 import { matchFilters } from "./filters";
 import { checkProtection } from "./guardrails";
+import { planRetention, SINCE_PREFIX } from "./retention";
 import { ensureAndVerifyLabels } from "./labels";
 import { Decision, planForCategory, planForError, planForKeep, planForProtected, planForVerdict } from "./policy";
 import { isKept, lookupRule, Rules, rulesFromProperties, SENDER_PREFIX, DOMAIN_PREFIX } from "./rules";
@@ -32,6 +33,7 @@ export const STATE_KEYS = {
   totalQuarantined: "QM_TOTAL_QUARANTINED",
   totalRescued: "QM_TOTAL_RESCUED",
   totalTrashed: "QM_TOTAL_TRASHED",
+  totalExpired: "QM_TOTAL_EXPIRED",
 };
 
 /** List prices (USD per 1M tokens) used only for the logged cost estimate. */
@@ -265,7 +267,34 @@ export function runTriage(deps: RunDeps): RunReport {
     });
   }
 
-  // 7. Observability and metrics.
+  // 7. Opt-in retention (Constitution I, path 2): warn, then trash after the warning period.
+  if (outOfTime()) {
+    report.warnings.push("time budget reached; retention skipped this run");
+  } else {
+    const touched = new Set([...handled, ...candidates.map((t) => t.id), ...actionPlan.trashed, ...actionPlan.rescued]);
+    const rp = planRetention(provider, c, guardCtx(), {
+      now: started,
+      since: (key) => {
+        const v = state.get(SINCE_PREFIX + key);
+        return v === null ? null : Number(v);
+      },
+      skip: touched,
+    });
+    const res = executeOps(provider, rp.ops, dryRun);
+    for (const f of res.failures) addError(`retention ${describeOp(f.op)} failed on ${f.op.threadId}: ${f.message}`);
+    const failedIds = new Set(res.failures.filter((f) => f.op.type === "trash").map((f) => f.op.threadId));
+    counters.expired = rp.expired.filter((id) => !failedIds.has(id)).length;
+    if (rp.warned.length) counters.expiringWarned = rp.warned.length;
+    if (rp.unwarned.length) counters.expiringCleared = rp.unwarned.length;
+    for (const [reason, n] of Object.entries(rp.skipped)) counters[`retentionSkipped.${reason}`] = n;
+    if (rp.capped) report.warnings.push(`retention cap (${c.retention.maxPerRun}) reached; more will be trashed next run`);
+    for (const n of rp.notes) {
+      report.decisions.push({ threadId: n.thread.id, from: n.thread.fromEmail, subject: n.thread.subject.slice(0, 80), outcome: n.outcome, detail: n.detail });
+    }
+    if (!dryRun) for (const [key, at] of Object.entries(rp.newSince)) state.set(SINCE_PREFIX + key, String(at));
+  }
+
+  // 8. Observability and metrics.
   counters.staleQuarantine = provider.countThreads(`label:${junkLabel.replace(/\//g, "-")} older_than:${c.staleDays}d`, 500);
   counters.quarantined = counters.quarantined ?? 0;
   report.metrics.inputTokens = inputTokens;
@@ -278,6 +307,7 @@ export function runTriage(deps: RunDeps): RunReport {
   let totalQ = num(STATE_KEYS.totalQuarantined);
   let totalR = num(STATE_KEYS.totalRescued);
   let totalT = num(STATE_KEYS.totalTrashed);
+  let totalE = num(STATE_KEYS.totalExpired);
   if (!dryRun) {
     totalQ += counters.quarantined;
     totalR += counters.rescued;
@@ -285,11 +315,14 @@ export function runTriage(deps: RunDeps): RunReport {
     state.set(STATE_KEYS.totalQuarantined, String(totalQ));
     state.set(STATE_KEYS.totalRescued, String(totalR));
     state.set(STATE_KEYS.totalTrashed, String(totalT));
+    totalE += counters.expired ?? 0;
+    state.set(STATE_KEYS.totalExpired, String(totalE));
     state.set(STATE_KEYS.lastRunAt, String(started));
   }
   report.metrics.totalQuarantined = totalQ;
   report.metrics.totalRescued = totalR;
   report.metrics.totalTrashed = totalT;
+  report.metrics.totalExpired = totalE;
   report.metrics.junkPrecisionPct = totalQ ? Math.round((1 - totalR / totalQ) * 1000) / 10 : "n/a";
 
   report.metrics.learnedRules = Object.keys(rules.senders).length + Object.keys(rules.domains).length;

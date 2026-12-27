@@ -14,7 +14,7 @@ export function describeOp(op: Op): string {
     case "removeLabel":
       return `-${op.label}`;
     case "trash":
-      return "TRASH";
+      return op.reason === "expired" ? "TRASH(retention)" : "TRASH";
     default:
       return op.type;
   }

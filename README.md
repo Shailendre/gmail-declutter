@@ -8,7 +8,7 @@ QuarantineMail runs on a schedule inside your own Google account as an Apps Scri
 3. asks Claude to sort the remaining new mail into real Gmail labels
 4. moves likely junk into `AI/To-Be-Reviewed-Junk`
 
-You review that label in Gmail as you would any folder. Nothing goes to Trash until you put `AI/Approve-Delete` on it.
+You review that label in Gmail as you would any folder. Nothing goes to Trash until you put `AI/Approve-Delete` on it, or until you opt a label into **retention** (`trashAfterDays`), which shows an `AI/Expiring-Soon` warning first.
 
 > Built as a reference pattern for **human-in-the-loop AI agents working on high-stakes personal data**. The project follows Spec Kit: see the [constitution](.specify/memory/constitution.md), the [spec](specs/001-quarantinemail/spec.md), the [plan](specs/001-quarantinemail/plan.md) and the [tasks](specs/001-quarantinemail/tasks.md).
 
@@ -69,7 +69,7 @@ flowchart LR
 
 | Principle | How it's enforced |
 |---|---|
-| No silent data loss | A `trash` operation is created in only one place (`src/core/actions.ts`). The Gmail provider also re-checks the live thread for `AI/Approve-Delete` before trashing. Both are unit-tested. Nothing is ever purged. |
+| No silent data loss | A `trash` operation is created in only two places: approval (`src/core/actions.ts`) and opt-in retention after a visible warning (`src/core/retention.ts`). The Gmail provider also re-checks the live thread for `AI/Approve-Delete` before trashing. Both are unit-tested. Nothing is ever purged. |
 | Guardrails before the model | Protected threads skip the LLM entirely. Order: guardrails, then learned rules, then your filters, then Claude. |
 | When unsure, leave it for review | Low confidence, an unknown category, a refusal or an API error leads to `AI/Needs-Review`. Errored threads are retried on the next run. |
 | Send the LLM as little as possible | Only From, Subject, list headers and a 500-character snippet with links removed. The API key lives in Script Properties. |
@@ -123,7 +123,25 @@ Each label becomes `<labelPrefix><name>` (`AI/Receipts`) and needs **at least on
   - `filterCompiler.model`
   - `limits`: `lookbackDays`, `maxThreadsPerRun`, `sweepLimit`, `staleDays`, `timeBudgetSeconds`
 - Every field is documented in [`schema/policy.schema.json`](schema/policy.schema.json), so your editor will autocomplete and flag mistakes.
-- **Reserved names** you can't use for your own labels: `Junk`, `Needs-Review`, `Keep`, `Junk-Domain`, `Processed`, `Approve-Delete`, `Rescue` and `Mark`.
+- **Reserved names** you can't use for your own labels: `Junk`, `Needs-Review`, `Keep`, `Junk-Domain`, `Processed`, `Approve-Delete`, `Rescue`, `Mark` and `Expiring-Soon`.
+
+#### Retention: let a label clear itself (opt-in)
+By default, archived labels and quarantine keep mail indefinitely. To have them empty themselves, add `trashAfterDays`:
+```json
+{ "name": "Promotions", "description": "…", "archive": true, "trashAfterDays": 30 },
+"junk":      { "trashAfterDays": 14 },
+"retention": { "warnDays": 3, "maxPerRun": 100 }
+```
+1. When a thread's **newest** message is `trashAfterDays − warnDays` days old, it gets **`AI/Expiring-Soon`**, so you can see what's about to go.
+2. On a later run, once the newest message is `trashAfterDays` old, it's moved to **Trash**, where Gmail keeps it 30 more days.
+3. **To save a thread,** star it, add one of your own labels, or use `AI/Mark/Keep`, `AI/Mark/<Other>` or `AI/Rescue`.
+4. **A reply resets the clock.** So does moving an archived thread back to the Inbox.
+5. **No surprises:**
+   - Nothing is trashed without a warning shown in an earlier run.
+   - Turning retention on for a big backlog still waits `warnDays` first.
+   - Guardrails are checked again before trashing, and at most `maxPerRun` threads go per run.
+   - Dry run only logs what would happen.
+   - Needs-Review can't use retention.
 
 The [example policy](deployments/example/policy.json) ships these labels: Receipts and Alerts stay in the Inbox, while Newsletters, Promotions and Social are archived. Needs-Review and quarantine are always added.
 
@@ -149,7 +167,7 @@ Apps Script has clock triggers, not real cron, so the cron is limited to what th
 **Review quarantine** in `AI/To-Be-Reviewed-Junk`:
 - Add **`AI/Approve-Delete`** to move the mail to Trash on the next run.
 - Add **`AI/Rescue`** to put it back in the Inbox, unread. This is a one-off and teaches nothing.
-- Anything you don't act on stays in quarantine.
+- Anything you don't act on stays in quarantine, unless you set `junk.trashAfterDays` (see Retention).
 
 **Teach it** by adding a label under `AI/Mark/` to any email, wherever it is (Inbox, `AI/Needs-Review`, quarantine). On the next run, your correction applies to that email, to that sender's mail **still in the Inbox or Needs-Review**, and to all their future mail:
 
@@ -172,6 +190,7 @@ Apps Script has clock triggers, not real cron, so the cron is limited to what th
 | `setup()` | Creates labels, installs the triggers from `schedule.json`, runs a first dry run |
 | `runScheduled()` | One triage run (what the triggers call). It also applies a changed schedule after a redeploy |
 | `previewFilters()` | Shows what each filter matches in the last 30 days of Inbox mail. Changes nothing |
+| (retention) | Runs automatically as part of each run for labels with `trashAfterDays`. `status()` lists them along with `totalExpired` |
 | `goLive()` / `goDry()` | Turns dry run off or on |
 | `status()` | Shows dry-run state, key presence, last run, cumulative counters, rule count, schedule and triggers |
 | `listRules()` | Lists learned sender and domain rules |

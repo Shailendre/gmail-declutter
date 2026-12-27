@@ -1,4 +1,4 @@
-# Tasks: QuarantineMail v1.2
+# Tasks: QuarantineMail v1.3
 
 `[P]` means the task can run in parallel with the others in its phase. `[x]` means done.
 
@@ -59,7 +59,15 @@
 - [ ] T040 Manual: change `schedule.json` (e.g. `30 7,19 * * *`), redeploy without running `setup()`, then confirm the next scheduled run logs "schedule changed" and the triggers update
 - [ ] T041 Manual (fresh-eyes check for SC-6): someone else follows the README quickstart on a new Gmail account without editing `src/`
 
+## Phase 6e – Retention (US11)
+- [x] T043 Constitution 1.3.0: retention as trash path 2 (own commit)
+- [x] T044 `core/retention.ts` (`planRetention`), run step 7, `trash` op `reason`, `inInbox` on summaries, `findThreadsWithLabelOlderThan`, `Expiring-Soon` label
+- [x] T045 Policy: `trashAfterDays` on labels and junk, `retention.{warnDays,maxPerRun}`, validation, schema, CLI summary, `status()`
+- [x] T046 Tests: `tests/retention.test.ts`
+- [ ] T047 Manual: set `"trashAfterDays"` on Promotions in a dry run and check the `expiringWarned` decisions; go live and check `AI/Expiring-Soon` appears; after `warnDays`, check Trash and `totalExpired`
+
 ## Phase 7 – Docs
 - [x] T021 `README.md`: pitch, pipeline diagram, per-account setup
 - [x] T029 Specs updated for v1.1: spec (US8, FR-009–FR-019, SC-5, edge cases), plan (run order, modules, risks, test map), constitution amended to 1.1.0, README daily use
+- [x] T048 Specs updated for v1.3: spec (US11, FR-031–FR-036, SC-1), plan (run order, modules, risks, tests), README retention section
 - [x] T042 Specs updated for v1.2: constitution 1.2.0 (II, IV, new VII), spec (US9, US10, FR-021–FR-030, SC-6, SC-7), plan (layering, modules, compliance, test map), README quickstart for anyone

@@ -19,6 +19,11 @@ export interface MailProvider {
   /** Processed inbox threads whose last message arrived after `since`. */
   findUpdatedProcessedThreads(processedLabel: string, since: Date, limit: number): ThreadSummary[];
   findThreadsWithLabel(label: string, limit: number): ThreadSummary[];
+  /**
+   * Threads with `label` that may be at least `days` old (Gmail's older_than, so
+   * callers must still check lastMessageDate), oldest first where possible.
+   */
+  findThreadsWithLabelOlderThan(label: string, days: number, limit: number): ThreadSummary[];
   countThreads(query: string, cap: number): number;
   /** Thread ids matching a Gmail search query (policy filters). */
   searchThreadIds(query: string, limit: number): string[];

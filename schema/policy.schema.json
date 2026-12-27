@@ -56,7 +56,7 @@
           "name": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9 &._-]{0,39}$",
-            "description": "Label name under labelPrefix, e.g. Receipts -> AI/Receipts. Reserved: Junk, Needs-Review, Keep, Junk-Domain, Processed, Approve-Delete, Rescue, Mark."
+            "description": "Label name under labelPrefix, e.g. Receipts -> AI/Receipts. Reserved: Junk, Needs-Review, Keep, Junk-Domain, Processed, Approve-Delete, Rescue, Mark, Expiring-Soon."
           },
           "description": {
             "type": "string",
@@ -79,6 +79,12 @@
             "type": "boolean",
             "default": false,
             "description": "Remove from Inbox after labelling."
+          },
+          "trashAfterDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "Opt-in retention: trash threads under this label once their NEWEST message is this many days old. They are first marked <prefix>Expiring-Soon for retention.warnDays, guardrails are re-checked, and at most retention.maxPerRun go per run. Omit to keep forever."
           }
         }
       }
@@ -115,6 +121,12 @@
           "type": "string",
           "maxLength": 800,
           "description": "Gmail search query you write yourself, e.g. from:(swiggy.in) subject:(order). Don't use in:, newer_than: or older_than: (the engine scopes queries to recent Inbox mail)."
+        },
+        "trashAfterDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3650,
+          "description": "Opt-in: empty quarantine automatically. Threads you haven't rescued are trashed this many days after their newest message, after an Expiring-Soon warning."
         }
       }
     },
@@ -251,6 +263,27 @@
           "minimum": 30,
           "maximum": 330,
           "default": 270
+        }
+      }
+    },
+    "retention": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Settings for labels that use trashAfterDays.",
+      "properties": {
+        "warnDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30,
+          "default": 3,
+          "description": "Days a thread shows <prefix>Expiring-Soon before it can be trashed. Also the minimum wait after you first turn retention on."
+        },
+        "maxPerRun": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 100,
+          "description": "Most threads retention trashes in one run."
         }
       }
     }

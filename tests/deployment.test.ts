@@ -62,6 +62,7 @@ describe("input 2: policy.json", () => {
       approveDelete: "Bots/QM/Approve-Delete",
       rescue: "Bots/QM/Rescue",
       markPrefix: "Bots/QM/Mark/",
+      expiring: "Bots/QM/Expiring-Soon",
     });
     expect(c.categories.find((x) => x.key === JUNK)!.archive).toBe(true);
   });

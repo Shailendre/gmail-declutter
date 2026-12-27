@@ -69,10 +69,14 @@ function describe(d: ResolvedDeployment) {
     ]
       .filter(Boolean)
       .join(" + ");
-    log(`     ${cat.label.padEnd(28)} ${how.padEnd(34)} ${cat.archive ? "archive" : "keep in inbox"}`);
+    const keep = cat.trashAfterDays ? `, trash after ${cat.trashAfterDays}d` : "";
+    log(`     ${cat.label.padEnd(28)} ${how.padEnd(34)} ${cat.archive ? "archive" : "keep in inbox"}${keep}`);
     if (cat.query) log(`       query: ${cat.query}`);
   }
   if (c.allowlist.length) log(`     allowlist: ${c.allowlist.join(", ")}`);
+  if (c.categories.some((x) => x.trashAfterDays)) {
+    log(`     retention: warns with ${c.labels.expiring} ${c.retention.warnDays}d before trashing, at most ${c.retention.maxPerRun} per run`);
+  }
   schedule();
 }
 

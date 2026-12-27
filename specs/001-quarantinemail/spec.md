@@ -1,4 +1,4 @@
-# Feature Spec: QuarantineMail v1.2
+# Feature Spec: QuarantineMail v1.3
 
 **Branch**: `001-quarantinemail` | **Status**: Clarified, implemented, pending manual verification | **Updated**: 2026-12-27
 
@@ -7,13 +7,14 @@
 | 1.0 | 2026-12-27 | Daily triage, quarantine, approve and rescue, guardrails, dry run, error alerts |
 | 1.1 | 2026-12-27 | **Teach by correcting** (US8): `AI/Mark/*` labels learn sender and domain rules and sweep existing mail. Schedule set to **11 PM IST** |
 | 1.2 | 2026-12-27 | **Deployable by anyone** (US9): a deployment is three inputs (target, policy, schedule) kept apart from the engine and validated before pushing. **English filters** (US10): translated to Gmail queries at deploy time and run deterministically. The schedule becomes a cron subset with a time zone |
+| 1.3 | 2026-12-27 | **Retention** (US11): opt-in `trashAfterDays` per label (and for quarantine), so filed mail clears itself after a set period. There's a visible `AI/Expiring-Soon` warning first, guardrails are re-checked, and a reply resets the clock |
 
 ## Intent
 A human-in-the-loop AI triage tool for the owner's own Gmail accounts:
 - It sorts incoming mail into real Gmail labels.
 - It quarantines likely junk for review.
 - It **learns from the owner's corrections**, so a decision made once applies to that sender's mail from then on.
-- It never deletes anything without the owner's explicit sign-off.
+- It never deletes anything without the owner's explicit sign-off: either approving it, or writing a retention rule for a label and then seeing a warning before anything goes.
 - **Anyone can run it on their own Gmail** by cloning the repo and supplying three inputs: which Apps Script project, which labels (and what they mean), and when to run. No code changes are needed.
 
 It is built as a **portfolio/demo piece** that shows a safe, observable pattern for AI agents working on personal data.
@@ -27,6 +28,7 @@ It is built as a **portfolio/demo piece** that shows a safe, observable pattern 
   - scheduled batches from a cron subset (default: daily at 23:00 in the deployment's time zone)
   - teaching labels that learn sender and domain rules
   - plain-English filters translated to Gmail queries at deploy time
+  - opt-in retention per label: warn, then trash after N days
 - **Out of scope:**
   - Outlook and IMAP
   - a multi-tenant SaaS, or a hosted service that compiles filters
@@ -53,7 +55,7 @@ As the owner, I want a scheduled run to label my new inbox threads by category, 
 
 ### US3 – Approve delete (P1)
 - **Given** I apply `AI/Approve-Delete` to a thread, **when** the next run fires, **then** the thread is moved to Trash, the action is logged, and the approval label is removed.
-- Nothing else in the system can trash a thread, including learned rules.
+- Apart from configured retention (US11), nothing else in the system can trash a thread, including learned rules, filters and the classifier.
 
 ### US4 – Rescue (P1)
 - **Given** I apply `AI/Rescue`, **when** the next run fires, **then** the thread:
@@ -155,6 +157,27 @@ As the owner, I want to write rules like "Order and delivery mails from Swiggy, 
 8. **Given** no Claude credentials on my machine and an uncompiled English filter, **when** I deploy, **then** it stops and explains the options: `ant auth login`, set `ANTHROPIC_API_KEY`, or switch to `gmailQuery`.
 9. **Given** a deployed filter, **when** I run `previewFilters()` in Apps Script, **then** I see how many of the last 30 days' inbox threads it matches, with sample senders and subjects. Nothing changes.
 
+### US11 – Retention: filed mail clears itself (P2) *(v1.3)*
+As the owner, I want labels like Promotions and Social, and quarantine itself, to empty after a period I choose, instead of piling up archived forever, without losing anything I care about.
+
+```json
+{ "name": "Promotions", "description": "…", "archive": true, "trashAfterDays": 30 },
+"junk": { "trashAfterDays": 14 },
+"retention": { "warnDays": 3, "maxPerRun": 100 }
+```
+
+**Acceptance scenarios** (Promotions with `trashAfterDays: 30`, `warnDays: 3`):
+1. **Given** a Promotions thread whose newest message is 27 or more days old, **when** a run fires, **then** it gets `AI/Expiring-Soon` and nothing else happens. It's visible in Gmail under that label.
+2. **Given** that thread still carries the warning and its newest message is 30 or more days old, **when** a later run fires, **then** it's moved to Trash (30-day recovery in Gmail), logged as `expired`, and counted in `expired` and `totalExpired`.
+3. **Given** a thread that's overdue but doesn't carry the warning yet, **then** it's only warned this run. **Nothing is trashed without a warning shown in an earlier run.**
+4. **Given** retention was just turned on for a label that has years of backlog, **then** nothing is trashed until `warnDays` have passed since that first run (the start time is stored as `QM_RETENTION_SINCE:<label>`).
+5. **Given** a warned thread I **star**, give **one of my own labels**, mark `AI/Mark/Keep` or `AI/Mark/<Other>`, or `AI/Rescue`, or whose sender becomes a contact, allowlisted or replied-to, **then** it isn't trashed and its warning is removed.
+6. **Given** an archived label's thread is back in the Inbox (I moved it, or a reply arrived), **then** it's skipped (`back-in-inbox`).
+7. **Given** a new message arrives in the thread, **then** the clock restarts from that message and any warning is removed.
+8. **Given** more eligible threads than `maxPerRun`, **then** only that many are trashed. The rest stay warned for the next run, and a warning is logged.
+9. **Given** dry run, **then** the log shows what would be warned and trashed, but no labels change, nothing is trashed, and no start time is stored.
+10. **Given** a label without `trashAfterDays`, or Needs-Review (which can't have it), **then** its mail is never auto-trashed, however old.
+
 ## Functional requirements
 
 ### Triage
@@ -218,6 +241,14 @@ As the owner, I want to write rules like "Order and delivery mails from Swiggy, 
 - **FR-029** Gmail queries may not use `in:anywhere|trash|spam|inbox`, `is:trash|spam`, `newer_than:`, `older_than:`, `after:` or `before:`. The engine supplies scope and time. Queries must be single-line, at most 800 characters, with balanced parentheses and quotes.
 - **FR-030** A failing filter search is reported as a run error, and that filter's mail falls through to the model. Filters never produce `trash`.
 
+### Retention *(v1.3)*
+- **FR-031** `trashAfterDays` (whole days, 1–3650, and more than `retention.warnDays`) may be set on any user label and on `junk`, never on `review`. It's off by default, and the shipped example policy leaves it off.
+- **FR-032** Retention runs after triage (step 7) in every run, unless the time budget is used up. Candidates come from the Gmail search `label:<label> older_than:<days - warn>d`, and each thread's **newest** message date is then checked in code.
+- **FR-033** Warning: threads whose newest message is at least `days - warn` days old get `<prefix>Expiring-Soon` (`warn` = min(`warnDays`, `days - 1`)).
+- **FR-034** Trash only if every one of these holds: the newest message is at least `days` old; `Expiring-Soon` was already on the thread when this run read it; at least `warn` days have passed since retention was first seen for that label; guardrails pass; the thread isn't back in the Inbox for an archived label; it wasn't handled earlier in this run; and fewer than `maxPerRun` threads have been trashed by retention this run. The provider re-checks `Expiring-Soon` on the live thread before trashing.
+- **FR-035** Stale warnings are removed each run (from saved, re-filed, rescued or replied-to threads, or when retention is switched off). This is skipped if any candidate list was truncated.
+- **FR-036** Counters: `expiringWarned`, `expired`, `expiringCleared`, `retentionSkipped.<reason>`, plus the cumulative `totalExpired`. Each warned, trashed or saved thread appears in the decision log. `status()` lists the labels that have retention.
+
 ## Key entities
 | Entity | Description |
 |---|---|
@@ -225,6 +256,7 @@ As the owner, I want to write rules like "Order and delivery mails from Swiggy, 
 | **Deployment** | `deployments/<name>/`: target + policy + schedule (+ filter lock). One per Gmail account |
 | **Category** | `key`, `label`, optional `description`, `archive`, optional `query` (from `gmailQuery` or a compiled `filter`). Built from `policy.json` |
 | **Schedule** | Cron, time zone, the derived trigger list and a readable description |
+| **Retention** | Per-label `trashAfterDays`, plus `retention.warnDays` and `maxPerRun`. The start time is stored per label in Script Properties |
 | **Filter lock** | English filter → Gmail query, explanation, model, time. Generated and reviewable |
 | **Learned rule** | A (sender or domain) → (category or Keep) pair, stored as a Script Property |
 | **Teaching label** | An `AI/Mark/*` label: a one-time instruction, removed once it's been handled |
@@ -233,7 +265,7 @@ As the owner, I want to write rules like "Order and delivery mails from Swiggy, 
 ## Success criteria
 | ID | Metric | Target | How it's measured |
 |---|---|---|---|
-| SC-1 | False deletions | 0 | Unit tests plus code path: trash only on a live `AI/Approve-Delete` label. Rules can't trash |
+| SC-1 | False deletions | 0 | Unit tests plus code path: trash only on a live `AI/Approve-Delete` label, or on configured retention after a live `AI/Expiring-Soon` warning. Rules, filters and the classifier can't trash |
 | SC-2 | Junk precision | ≥ 95% | `1 - rescued/quarantined` over all time. `quarantined` counts automatic decisions (Claude and learned rules). Mail the owner taught (`taught`) is excluded |
 | SC-3 | Inbox reduction | ≥ 50% | `archived/scanned`, logged per run |
 | SC-4 | Cost and runtime | < $1/month per account; < 6 min per run | Token usage logged per run; the time budget. Rule hits skip Claude and lower the cost |
@@ -250,6 +282,9 @@ As the owner, I want to write rules like "Order and delivery mails from Swiggy, 
 - **A translated filter that's too broad:** it files mail the English didn't mean. Mitigations: the query is shown at deploy, `previewFilters()`, dry run, guardrails first, and `AI/Mark/*` corrections beat filters. A filter can quarantine only if it's on Junk, and even then never trash.
 - **The model guesses a company's sending domain wrong:** the filter just matches less, and that mail falls through to the model. Fix it by editing the English or switching to `gmailQuery`.
 - **A schedule changed but the old trigger never fires** (e.g. the script was disabled): run `setup()`.
+- **Retention and Gmail's own clock:** `older_than` in Gmail matches any message in the thread, so the engine re-checks the newest message itself. A thread is never trashed because an *old* message in it is old.
+- **Changing `trashAfterDays`:** the start time isn't reset. Shortening it can trash warned mail sooner, but never without the warning.
+- **Weekly or less frequent schedules:** the warning lasts at least until the next run, so it can be longer than `warnDays` but never shorter.
 - **Deleting the lock file:** the next deploy translates again, and the queries may differ. Review them.
 
 ## Clarifications (session 2026-12-27)
@@ -269,3 +304,4 @@ As the owner, I want to write rules like "Order and delivery mails from Swiggy, 
 - **Q:** What must someone who clones the repo provide? **A:** Three things: scriptId, labels with definitions, and the schedule. Everything else has engine defaults. *(v1.2)*
 - **Q:** Should the deterministic rules be Gmail syntax or structured fields? **A:** Both. Plain English is translated into a Gmail search query at setup (deploy) time so runs stay deterministic and cheap, and a raw `gmailQuery` is accepted too. *(v1.2)*
 - **Q:** File layout? **A:** Three files per deployment, scaffolded by `npm run new`, with a JSON Schema for each. *(v1.2)*
+- **Q:** Can archived labels clear themselves after a while? **A:** Yes, opt-in per label (and for quarantine) with `trashAfterDays`. Guardrails are re-checked at trash time, a reply resets the clock, and a visible `AI/Expiring-Soon` warning period comes first. The constitution was amended to 1.3.0 for this. *(v1.3)*

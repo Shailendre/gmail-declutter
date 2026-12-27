@@ -1,4 +1,4 @@
-import { QMConfig } from "./types";
+import { QMConfig, retentionCategories } from "./types";
 import { MailProvider } from "./provider/MailProvider";
 import { markLabels } from "./teach";
 
@@ -9,6 +9,7 @@ export function requiredLabels(c: QMConfig): string[] {
     c.labels.approveDelete,
     c.labels.rescue,
     ...Object.keys(markLabels(c)),
+    ...(retentionCategories(c).length ? [c.labels.expiring] : []),
   ];
   return Array.from(new Set(names));
 }

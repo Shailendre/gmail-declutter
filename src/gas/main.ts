@@ -138,6 +138,10 @@ export function status(): void {
         return Object.keys(r.senders).length + Object.keys(r.domains).length;
       })(),
       schedule: loadSchedule().description,
+      retention: loadConfig()
+        .categories.filter((x) => x.trashAfterDays)
+        .map((x) => `${x.label}: trash after ${x.trashAfterDays}d`),
+      totalExpired: p.getProperty(STATE_KEYS.totalExpired) ?? "0",
       triggers: ScriptApp.getProjectTriggers()
         .filter((t) => t.getHandlerFunction() === HANDLER)
         .map((t) => `${t.getHandlerFunction()} (${t.getEventType()})`),

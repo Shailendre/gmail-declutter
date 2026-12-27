@@ -25,6 +25,8 @@ export class FakeProvider implements MailProvider {
   updatedProcessed: string[] = [];
   /** Fake Gmail search: query substring -> matching thread ids. */
   searchResults = new Map<string, string[]>();
+  /** Clock used for Gmail's older_than in the fake. */
+  nowMs = Date.parse("2026-12-27T18:00:00Z");
   searches: string[] = [];
 
   add(t: ThreadSummary, inInbox = true) {
@@ -51,6 +53,12 @@ export class FakeProvider implements MailProvider {
   findThreadsWithLabel(label: string, limit: number) {
     return [...this.threads.values()]
       .filter((t) => !t.trashed && t.labels.includes(label))
+      .slice(0, limit)
+      .map((t) => ({ ...t, labels: [...t.labels] }));
+  }
+  findThreadsWithLabelOlderThan(label: string, days: number, limit: number) {
+    return [...this.threads.values()]
+      .filter((t) => !t.trashed && t.labels.includes(label) && this.nowMs - t.lastMessageDate.getTime() >= days * 86_400_000)
       .slice(0, limit)
       .map((t) => ({ ...t, labels: [...t.labels] }));
   }

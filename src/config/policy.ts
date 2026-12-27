@@ -11,6 +11,7 @@ import { checkGmailQuery } from "./gmailQuery";
  *   filter       plain-English rule, translated ONCE at deploy time into a
  *                Gmail search query (deterministic and free at run time)
  *   gmailQuery   a Gmail search query you write yourself (deterministic)
+ * Optional `trashAfterDays` turns on retention for that label (warn first, then trash).
  */
 export interface LabelSpec {
   name: string;
@@ -18,12 +19,14 @@ export interface LabelSpec {
   filter?: string;
   gmailQuery?: string;
   archive?: boolean;
+  trashAfterDays?: number;
 }
 
 export interface PolicyFile {
   labelPrefix?: string;
   labels: LabelSpec[];
-  junk?: { label?: string; description?: string; threshold?: number; filter?: string; gmailQuery?: string };
+  junk?: { label?: string; description?: string; threshold?: number; filter?: string; gmailQuery?: string; trashAfterDays?: number };
+  retention?: { warnDays?: number; maxPerRun?: number };
   review?: { label?: string; description?: string };
   allowlist?: string[];
   guardrails?: { contacts?: boolean; repliedTo?: boolean; important?: boolean };
@@ -65,6 +68,8 @@ export const ENGINE_DEFAULTS = {
   useContacts: true,
   useRepliedTo: true,
   protectImportant: true,
+  retentionWarnDays: 3,
+  retentionMaxPerRun: 100,
 };
 
 /** The two safety categories every deployment has. Names and wording are configurable. */
@@ -81,7 +86,7 @@ export const RESERVED_DEFAULTS = {
 };
 
 /** Label names under the prefix that the engine itself uses. */
-const ENGINE_NAMES = ["Processed", "Approve-Delete", "Rescue", "Mark"];
+const ENGINE_NAMES = ["Processed", "Approve-Delete", "Rescue", "Mark", "Expiring-Soon"];
 /** Mark labels the engine creates besides one per category (AI/Mark/<name>). */
 const MARK_NAMES = ["Keep", "Junk-Domain"];
 
@@ -120,7 +125,7 @@ export function buildConfig(
   if (!ck.isObject(raw, "")) return fail();
   const p = raw as Record<string, any>;
   ck.knownKeys(p, "", [
-    "labelPrefix", "labels", "junk", "review", "allowlist", "guardrails", "classifier", "filterCompiler", "limits",
+    "labelPrefix", "labels", "junk", "review", "allowlist", "guardrails", "classifier", "filterCompiler", "limits", "retention",
   ]);
 
   const prefix: string = p.labelPrefix ?? DEFAULT_PREFIX;
@@ -132,7 +137,21 @@ export function buildConfig(
     ck.knownKeys(p[key], key, allowed);
     return p[key];
   };
-  const junk = section("junk", ["label", "description", "threshold", "filter", "gmailQuery"]);
+  const junk = section("junk", ["label", "description", "threshold", "filter", "gmailQuery", "trashAfterDays"]);
+  const ret = section("retention", ["warnDays", "maxPerRun"]);
+  const warnDays: number = ret.warnDays ?? ENGINE_DEFAULTS.retentionWarnDays;
+  if (ret.warnDays !== undefined) ck.num(ret.warnDays, "retention.warnDays", 1, 30, { integer: true });
+  if (ret.maxPerRun !== undefined) ck.num(ret.maxPerRun, "retention.maxPerRun", 1, 500, { integer: true });
+  /** Validates an optional trashAfterDays (must leave room for the warning period). */
+  const retention = (v: unknown, path: string): number | undefined => {
+    if (v === undefined) return undefined;
+    if (!ck.num(v, path, 1, 3650, { integer: true })) return undefined;
+    if (typeof warnDays === "number" && (v as number) <= warnDays) {
+      ck.fail(path, `must be more than retention.warnDays (${warnDays}) so there is time to warn you first`);
+      return undefined;
+    }
+    return v as number;
+  };
   const review = section("review", ["label", "description"]);
   const guard = section("guardrails", ["contacts", "repliedTo", "important"]);
   const cls = section("classifier", ["model", "effort", "maxTokens", "minConfidence", "snippetChars", "batchSize"]);
@@ -183,7 +202,7 @@ export function buildConfig(
       const path = `labels[${i}]`;
       if (!ck.isObject(l, path)) return;
       const at = typeof l.name === "string" ? `${path} ("${l.name}")` : path;
-      ck.knownKeys(l, at, ["name", "description", "filter", "gmailQuery", "archive"]);
+      ck.knownKeys(l, at, ["name", "description", "filter", "gmailQuery", "archive", "trashAfterDays"]);
       if (!ck.str(l.name, `${path}.name`, { pattern: NAME, hint: NAME_HINT })) return;
       const name = (l.name as string).trim();
       if (reserved.has(name.toLowerCase())) {
@@ -207,6 +226,7 @@ export function buildConfig(
         description,
         archive: l.archive === true,
         ...ruleQuery(l, at, name, description),
+        ...(l.trashAfterDays !== undefined ? { trashAfterDays: retention(l.trashAfterDays, `${at}.trashAfterDays`) } : {}),
       });
     });
   }
@@ -215,7 +235,14 @@ export function buildConfig(
   const reviewDesc = (review.description ?? RESERVED_DEFAULTS.review.description).trim();
   const junkDesc = (junk.description ?? RESERVED_DEFAULTS.junk.description).trim();
   categories.push({ key: NEEDS_REVIEW, label: prefix + reviewName, description: reviewDesc, archive: false });
-  categories.push({ key: JUNK, label: prefix + junkName, description: junkDesc, archive: true, ...ruleQuery(junk, "junk", JUNK, junkDesc) });
+  categories.push({
+    key: JUNK,
+    label: prefix + junkName,
+    description: junkDesc,
+    archive: true,
+    ...ruleQuery(junk, "junk", JUNK, junkDesc),
+    ...(junk.trashAfterDays !== undefined ? { trashAfterDays: retention(junk.trashAfterDays, "junk.trashAfterDays") } : {}),
+  });
   if (junkName.toLowerCase() === reviewName.toLowerCase()) ck.fail("junk.label", "must differ from review.label");
 
   // Allowlist and guardrails.
@@ -270,11 +297,13 @@ export function buildConfig(
     useContacts: guard.contacts ?? d.useContacts,
     useRepliedTo: guard.repliedTo ?? d.useRepliedTo,
     protectImportant: guard.important ?? d.protectImportant,
+    retention: { warnDays, maxPerRun: ret.maxPerRun ?? d.retentionMaxPerRun },
     labels: {
       processed: `${prefix}Processed`,
       approveDelete: `${prefix}Approve-Delete`,
       rescue: `${prefix}Rescue`,
       markPrefix: `${prefix}Mark/`,
+      expiring: `${prefix}Expiring-Soon`,
     },
   };
   const invariants = validateConfig(config);
@@ -306,6 +335,14 @@ export function validateConfig(c: QMConfig): string[] {
   }
   const review = c.categories.find((x) => x.key === NEEDS_REVIEW);
   if (review?.query) problems.push("the review label cannot have a filter");
+  if (review?.trashAfterDays) problems.push("the review label cannot have retention");
+  if (!(c.retention.warnDays >= 1)) problems.push("retention.warnDays must be at least 1");
+  if (!(c.retention.maxPerRun >= 1)) problems.push("retention.maxPerRun must be at least 1");
+  for (const cat of c.categories) {
+    if (cat.trashAfterDays !== undefined && !(cat.trashAfterDays > c.retention.warnDays)) {
+      problems.push(`${cat.key}: trashAfterDays must be more than retention.warnDays`);
+    }
+  }
   if (!c.labelPrefix.endsWith("/")) problems.push('labelPrefix must end with "/"');
   for (const cat of c.categories) {
     if (!cat.label.startsWith(c.labelPrefix)) problems.push(`label "${cat.label}" must start with "${c.labelPrefix}"`);

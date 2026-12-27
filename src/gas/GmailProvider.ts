@@ -47,6 +47,7 @@ export class GmailProvider implements MailProvider {
       lastMessageDate: new Date(t.getLastMessageDate().getTime()),
       isStarred: t.hasStarredMessages(),
       isImportant: t.isImportant(),
+      inInbox: t.isInInbox(),
       labels: t.getLabels().map((l) => l.getName()),
     };
   }
@@ -112,6 +113,11 @@ export class GmailProvider implements MailProvider {
     const l = GmailApp.getUserLabelByName(label);
     if (!l) return [];
     return l.getThreads(0, limit).map((t) => this.summarize(t));
+  }
+
+  findThreadsWithLabelOlderThan(label: string, days: number, limit: number): ThreadSummary[] {
+    // older_than matches threads with ANY message that old; retention re-checks the newest message.
+    return this.search(`label:${GmailProvider.q(label)} older_than:${Math.max(0, Math.floor(days))}d -in:trash -in:spam`, limit);
   }
 
   findFromSender(target: { email?: string; domain?: string }, orLabel: string, limit: number): ThreadSummary[] {
