@@ -199,7 +199,12 @@ As the owner, I want my existing Inbox backlog from the last year sorted and arc
 8. **Given** I delete `backfill.json` and redeploy, **then** the next realtime run removes the backfill triggers.
 9. **Given** an auth error while submitting a batch, **then** the cursor doesn't move, so nothing is skipped.
 10. **Given** a batch that fails or isn't collected within 26 hours, **then** its threads get `AI/Needs-Review` and are left unprocessed, where I can see them, and the run errors (alert email).
-11. **Given** backfill, **then** it never trashes. Retention (US11) may later trash backfilled mail under a label with `trashAfterDays`, still with its warning first.
+11. **Given** a running backfill, **then** the daily run is not disturbed:
+    - it keeps its own triggers, dry-run switch, mail window (last `lookbackDays`), review actions, teaching and retention
+    - the two never run at the same time
+    - a thread is processed by whichever reaches it first, never twice
+    - the only shared resources are the policy, the learned rules, the API key and bill, and Google's per-account Apps Script quotas
+12. **Given** backfill, **then** it never trashes. Retention (US11) may later trash backfilled mail under a label with `trashAfterDays`, still with its warning first.
 
 ## Functional requirements
 
@@ -274,6 +279,12 @@ As the owner, I want my existing Inbox backlog from the last year sorted and arc
 - **FR-038** Backfill query per chunk: `in:inbox -label:<processed> after:<epoch> before:<epoch>`. Policy filters in backfill are scoped to the chunk's dates instead of the realtime lookback.
 - **FR-039** Progress lives in Script Properties: `QM_BF_RANGE`, `QM_BF_CURSOR`, `QM_BF_PENDING` (batch id, thread ids, submit time), `QM_BF_FAILED` (thread ids not to retry in the current pass), `QM_BF_DONE`, `QM_BF_TOTAL`. A changed range resets them. `resetBackfill()` clears them; `stopBackfill()` removes triggers but keeps progress.
 - **FR-040** Entry points: `setupBackfill`, `runBackfill`, `backfillGoLive`, `backfillGoDry`, `backfillStatus`, `stopBackfill`, `resetBackfill`. Backfill reports use run IDs starting with `bf-`. Errors send the usual alert email. The cost estimate applies the 50% batch discount.
+- **FR-042** Cost is visible before and after:
+    - `npm run validate` prints the per-thread price for the configured model, for realtime and for backfill (batch discount applied), with an example total
+    - `setup()` prints the realtime per-thread price
+    - `setupBackfill()` projects a cost per 1,000 threads from the preview sample's share of threads that need Claude (`claudeSharePct`, `estCostPer1000ThreadsUsd`)
+    - every run logs `estCostUsd`
+    - the prices on file and the per-thread token assumption live in `core/cost.ts`
 - **FR-041** The shared pipeline (`core/pipeline.ts`: guardrails, rules, filters, verdict application) is used by both realtime and backfill, so their filing behaviour can't drift apart.
 - **FR-036** Counters: `expiringWarned`, `expired`, `expiringCleared`, `retentionSkipped.<reason>`, plus the cumulative `totalExpired`. Each warned, trashed or saved thread appears in the decision log. `status()` lists the labels that have retention.
 
@@ -297,8 +308,8 @@ As the owner, I want my existing Inbox backlog from the last year sorted and arc
 | SC-1 | False deletions | 0 | Unit tests plus code path: trash only on a live `AI/Approve-Delete` label, or on configured retention after a live `AI/Expiring-Soon` warning. Rules, filters and the classifier can't trash |
 | SC-2 | Junk precision | ≥ 95% | `1 - rescued/quarantined` over all time. `quarantined` counts automatic decisions (Claude and learned rules). Mail the owner taught (`taught`) is excluded |
 | SC-3 | Inbox reduction | ≥ 50% | `archived/scanned`, logged per run |
-| SC-4 | Cost and runtime | < $1/month per account; < 6 min per run | Token usage logged per run; the time budget. Rule hits skip Claude and lower the cost |
-| SC-8 | Backfill cost | About half of realtime per thread (Batches API) | `estCostUsd` per backfill run (50% applied); a year of ~10k threads costs about $1 at Haiku 5.5 prices |
+| SC-4 | Cost and runtime | < $1/month per account; < 6 min per run | Token usage logged per run; the time budget. Only threads Claude classifies cost money (~$0.0002 each on Haiku 5.5); protected mail, rules and filters are free. Example: 100 mails a day with 60 reaching Claude is about $0.38/month |
+| SC-8 | Backfill cost | About half of realtime per thread (Batches API) | `estCostUsd` per backfill run (50% applied). Example: 12,000 old threads, 70% needing Claude, is about $0.88 in batch mode and $1.76 in sync mode |
 | SC-6 | Deployable by anyone | Clone → dry run with only the three files, an API key and `setup()` | Following the README quickstart on a new account. No edits under `src/` |
 | SC-7 | Config errors caught early | 100% of invalid inputs are rejected before `clasp push` | Validator unit tests. `deploy` always validates first |
 | SC-5 | Teach once | A taught sender never needs teaching again | After a sender is taught, none of their later mail lands in Needs-Review or the wrong category (seen in `rule.<Category>` hits and decision logs) |

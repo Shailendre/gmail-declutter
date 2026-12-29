@@ -5,6 +5,7 @@ import { buildLlmInput } from "./extract";
 import { matchFilters } from "./filters";
 import { checkProtection } from "./guardrails";
 import { planRetention, SINCE_PREFIX } from "./retention";
+import { tokenCostUsd } from "./cost";
 import { applyResult, createPipeline, makeRunId, newReport, routeDeterministic } from "./pipeline";
 import { ensureAndVerifyLabels } from "./labels";
 import { Decision, planForCategory, planForError, planForKeep } from "./policy";
@@ -37,12 +38,7 @@ export const STATE_KEYS = {
   totalExpired: "QM_TOTAL_EXPIRED",
 };
 
-/** List prices (USD per 1M tokens) used only for the logged cost estimate. */
-export const PRICES: Record<string, { in: number; out: number }> = {
-  "claude-haiku-5-5": { in: 0.1, out: 0.5 },
-  "claude-sonnet-5-5": { in: 2, out: 10 },
-  "claude-opus-5-5": { in: 4, out: 20 },
-};
+export { PRICES } from "./cost";
 
 export { makeRunId };
 
@@ -221,8 +217,8 @@ export function runTriage(deps: RunDeps): RunReport {
   counters.quarantined = counters.quarantined ?? 0;
   report.metrics.inputTokens = inputTokens;
   report.metrics.outputTokens = outputTokens;
-  const price = PRICES[c.model];
-  if (price) report.metrics.estCostUsd = Number(((inputTokens * price.in + outputTokens * price.out) / 1e6).toFixed(5));
+  const cost = tokenCostUsd(c.model, inputTokens, outputTokens);
+  if (cost !== null) report.metrics.estCostUsd = Number(cost.toFixed(5));
   report.metrics.inboxReductionPct = counters.scanned ? Math.round(((counters.archived ?? 0) / counters.scanned) * 100) : 0;
 
   const num = (k: string) => Number(state.get(k) ?? "0");

@@ -79,6 +79,7 @@
 ## Phase 7 – Docs
 - [x] T021 `README.md`: pitch, pipeline diagram, per-account setup
 - [x] T029 Specs updated for v1.1: spec (US8, FR-009–FR-019, SC-5, edge cases), plan (run order, modules, risks, test map), constitution amended to 1.1.0, README daily use
+- [x] T058 Cost model `core/cost.ts`; cost shown by `validate`, `setup()` and the `setupBackfill()` preview; README sections "Running a backfill", "Does backfill disturb the daily run?" and "Cost: what you pay for" with worked examples; spec FR-042, SC-4 and SC-8; plan cost table; schema hints
 - [x] T057 Specs updated for v1.4: spec (US12, FR-037–FR-041, SC-8, edge cases), plan (backfill flow, modules, cost, risks, tests), README backfill section
 - [x] T048 Specs updated for v1.3: spec (US11, FR-031–FR-036, SC-1), plan (run order, modules, risks, tests), README retention section
 - [x] T042 Specs updated for v1.2: constitution 1.2.0 (II, IV, new VII), spec (US9, US10, FR-021–FR-030, SC-6, SC-7), plan (layering, modules, compliance, test map), README quickstart for anyone

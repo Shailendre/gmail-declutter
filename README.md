@@ -41,7 +41,9 @@ Then, in the Apps Script editor (the deploy prints the link):
 2. Run **`setup()`** and grant the permissions. It creates the labels, installs your schedule's triggers, and does a **dry run**.
 3. Read the log under **Executions**. If you used filters, run **`previewFilters()`** too. When the decisions look right, run **`goLive()`**.
 
-**Got a big old Inbox?** Add the optional fourth file, `backfill.json` (see [Backfill](#4-optional-backfilljson-sort-your-old-inbox)), to sort past mail in bulk on its own schedule.
+**Got a big old Inbox?** Add the optional fourth file, `backfill.json` (see [Backfill](#4-optional-backfilljson-sort-your-old-inbox)), to sort past mail in bulk on its own schedule without disturbing the daily run.
+
+**What it costs:** only threads Claude has to classify, about $0.0002 each on the default model (half that for backfill). 100 new mails a day comes to well under $1 a month. Details and examples are in [Cost](#cost-what-you-pay-for).
 
 For more Gmail accounts, add more deployments (`npm run new -- work`) and repeat. Each one is independent.
 
@@ -164,19 +166,109 @@ Apps Script has clock triggers, not real cron, so the cron is limited to what th
 - Day-of-month and month must be `*`.
 - Google fires each trigger within about 15 minutes of the requested time.
 - `timeZone` is any IANA zone: `Asia/Kolkata`, `Europe/London`, `America/New_York`.
+- **Cost doesn't depend on how often you run.** Each thread is classified once, whichever run reaches it first. `0 */4 * * *` costs the same per month as `0 23 * * *`; it just files mail sooner. An empty run costs nothing.
 
 ### 4. Optional: `backfill.json`: sort your old Inbox
-The daily run only looks at recent mail. To process the backlog already sitting in your Inbox, add:
+The daily run only looks at the last couple of days. **Backfill** is a second, independent profile that works through the mail already sitting in your Inbox, over a date range you choose, in bulk, on its own schedule.
+
 ```json
-{ "cron": "0 */2 * * *", "after": "2025-12-27", "before": "2026-12-24", "llm": "batch" }
+{
+  "$schema": "../../schema/backfill.schema.json",
+  "cron": "30 0,4,8,18,22 * * *",
+  "after": "2025-12-27",
+  "before": "2026-12-24",
+  "chunkDays": 7,
+  "maxThreadsPerRun": 300,
+  "llm": "batch"
+}
 ```
-- **Same process as realtime:** guardrails → learned rules → your filters → Claude, with the same labels, archiving and quarantine. It never trashes anything.
-- **Scope:** only threads **still in your Inbox** without `AI/Processed`, whose newest message falls between `after` (inclusive) and `before` (exclusive). Dates are read in `schedule.json`'s time zone. Mail you've archived or filed is left alone.
-- **Runs independently:** it has its own triggers (`runBackfill`) on its own cron, and it never runs at the same time as the daily run. It walks the range newest to oldest in `chunkDays` windows (default 7), up to `maxThreadsPerRun` (default 300) threads a run, then removes its own triggers when it's done.
-- **Cheapest by default:** `"llm": "batch"` uses the Message Batches API at half price. Each run submits one batch and applies it on a later run, usually within an hour. Batch results stay retrievable from Anthropic for up to 29 days; use `"llm": "sync"` to classify immediately instead.
-- **Starting it:** after deploying, run **`setupBackfill()`**. It installs the triggers and does a **dry-run preview** of 25 threads (`previewSize`). When it looks right, run **`backfillGoLive()`**. This switch is separate from `goLive()`.
-- **Other controls:** `backfillStatus()` shows the cursor, any pending batch and progress. `stopBackfill()` pauses; `setupBackfill()` resumes. `resetBackfill()` starts over. Changing the dates and redeploying restarts from the new range.
-- **Combining with retention:** if a label has `trashAfterDays`, old mail backfilled into it will soon get `AI/Expiring-Soon` and later go to Trash. That still follows the warning rules, but think about it before backfilling a year of Promotions.
+
+| Field | Required | Meaning | Default |
+|---|---|---|---|
+| `cron` | yes | When backfill runs. It uses the same cron subset as `schedule.json`, read in its time zone, with at most 6 triggers | – |
+| `after` | yes | First day included (`YYYY-MM-DD`, local midnight) | – |
+| `before` | yes | First day **not** included. Keep it a few days before today: recent mail is the daily run's job | – |
+| `chunkDays` | no | The range is walked newest to oldest in windows of this many days | `7` |
+| `maxThreadsPerRun` | no | The most threads one backfill run handles | `300` |
+| `llm` | no | `"batch"`: Message Batches API at **half price**, with results applied on the next run (usually within an hour, at most 24 h). `"sync"`: classified immediately, at full price | `"batch"` |
+| `previewSize` | no | Threads classified in the dry-run preview | `25` |
+| `timeBudgetSeconds` | no | Run time limit (keeps room for the daily run) | `180` |
+
+**What it touches:** only threads **still in your Inbox**, without `AI/Processed`, whose newest message is between `after` and `before`. Mail you've archived or filed under your own labels is left alone. Each thread goes through the **same process as the daily run**: guardrails, then learned rules, then your filters, then Claude, ending in the same labels, archiving and quarantine. Backfill **never trashes** anything.
+
+#### Running a backfill, step by step
+1. **Create the file:** `cp deployments/example/backfill.json deployments/<name>/` and set `after`, `before` and `cron`.
+2. **Check it:** `npm run validate -- <name>`. Section **4. backfill** shows the range, chunking, schedule and a cost estimate.
+3. **Deploy:** `npm run deploy -- <name>`.
+4. **In Apps Script, run `setupBackfill()`.** It installs the backfill triggers and runs a **dry-run preview**: 25 threads are classified, nothing changes, and no progress is saved. The log shows each decision plus a cost estimate based on your own mail, for example *"35% of the sample needs Claude … about $0.04 per 1,000 threads"*.
+5. **Run `backfillGoLive()`** when the preview looks right. This switch is separate from `goLive()`, so neither profile can turn the other on.
+6. **Watch it:**
+   - `backfillStatus()` shows the cursor date, any pending batch, `totalProcessed`, and whether it's `done`.
+   - Backfill runs appear under **Executions** with run IDs starting `bf-`.
+   - In batch mode, the first live run submits a batch, and the next run applies it and submits the next.
+7. **When the range is finished,** backfill removes its own triggers. To do another range, edit the dates, deploy, and run `setupBackfill()` again. Already-processed mail is skipped.
+   - `stopBackfill()` pauses it and keeps progress; `setupBackfill()` resumes.
+   - `resetBackfill()` starts the range over.
+   - Deleting `backfill.json` and redeploying makes the next daily run remove the backfill triggers.
+
+#### Does backfill disturb the daily (realtime) run?
+No. The two profiles share one engine and one policy, but they're separate in every way that matters:
+
+| | Daily run (`schedule.json`) | Backfill (`backfill.json`) |
+|---|---|---|
+| Triggers | `runScheduled` | `runBackfill` (its own; removed when done) |
+| Dry-run switch | `DRY_RUN` → `goLive()` | `BACKFILL_DRY_RUN` → `backfillGoLive()` |
+| Mail it looks at | Inbox, last `lookbackDays` (2) | Inbox, `after` to `before`, unprocessed only |
+| Also does | review actions (Approve-Delete, Rescue), teaching (`AI/Mark/*`), retention | only filing |
+| Run IDs in the log | `qm-…` | `bf-…` |
+
+- **They never run at the same time.** A script lock means that if both fire together, backfill skips its turn. If backfill is mid-run, the daily run waits for it (at most about 3 minutes, since backfill's run limit is 180 s) and then runs with a correspondingly shorter time budget. To avoid even that, give backfill hours away from your daily time. The example above runs at 00:30, 04:30, 08:30, 18:30 and 22:30, clear of a 14:00 daily run.
+- **No mail is processed twice.** Whichever run reaches a thread first gives it `AI/Processed`, and the other skips it.
+- **Your corrections apply to both.** A sender you taught with `AI/Mark/*` is filed the same way in both, because they share the learned rules.
+- **What they do share:**
+  - Google's per-account Apps Script quotas, such as total trigger run time per day and Gmail and URL-fetch calls. The defaults (300 threads × 5 runs) stay well inside them, but large `maxThreadsPerRun` values or hourly crons use more.
+  - Your Anthropic API key and bill.
+- **Errors in backfill** send the usual alert email (with a `bf-` run ID). They don't affect the daily run.
+- **Combining with retention:** if a label has `trashAfterDays`, old mail that backfill files there will soon get `AI/Expiring-Soon` and later go to Trash. That still follows the warning rules, but think about it before backfilling a year of Promotions.
+
+## Cost: what you pay for
+QuarantineMail runs on Google Apps Script, which is free within Google's quotas. The only bill is **Claude API usage**, and only for **threads Claude has to classify**. Everything else is a Gmail operation and costs nothing:
+
+| Free | Costs money |
+|---|---|
+| Protected mail (contacts, starred, Important, your labels, allowlist, replied-to) · learned rules (`AI/Mark/*`) · policy filters (`filter` / `gmailQuery` run as Gmail searches) · labelling, archiving, Approve-Delete, Rescue, retention · backfill's deterministic hits | Each thread that reaches Claude · translating an English filter at deploy time (once per change) |
+
+**Price per classified thread** (about 600 input and 300 output tokens) with the default model `claude-haiku-5-5` ($0.10 in / $0.50 out per million tokens):
+
+| How it's classified | Per thread | Per 1,000 threads |
+|---|---|---|
+| Daily run (immediate calls) | ~$0.0002 | ~$0.21 |
+| Backfill, `"llm": "batch"` (half price) | ~$0.0001 | ~$0.11 |
+| Backfill, `"llm": "sync"` | ~$0.0002 | ~$0.21 |
+| If you set `classifier.model` to `claude-sonnet-5-5` ($2 / $10) | ~$0.004 | ~$4.20, about 20× more |
+
+**Example: the daily run.** You get 100 new threads a day:
+- 30 are protected (people you know, starred).
+- 10 match your filters or learned rules.
+- 60 go to Claude.
+- 60 × $0.0002 ≈ **$0.013 a day, about $0.38 a month.** Add filters for your common senders so that only 20 a day reach Claude, and it drops to about **$0.13 a month**.
+
+**Example: backfilling a year.** Your Inbox holds 12,000 unprocessed threads from the past year:
+- The preview says 30% are free (protected, rules, filters), so 8,400 go to Claude.
+- In batch mode, 8,400 × $0.0001 ≈ **$0.88 in total** (sync mode: about $1.76).
+- At 300 threads per run, 5 runs a day (the example cron), it finishes in about 8 days. With `0 */2 * * *` (12 runs a day), it takes about 3–4 days.
+- The `setupBackfill()` preview costs under a cent.
+
+**Other costs to know about:**
+- **Dry runs call Claude too.** A week of dry runs at 60 threads a day is about $0.09.
+- **English filters** are translated with Claude Opus 5.5 at deploy time: about $0.01 per filter, paid again only when you change its wording.
+- **Errors** (network failures, rate limits) are retried on a later run, so a bad day can cost slightly more.
+
+**Where to see it:**
+- `npm run validate` prints the per-thread price for your model, and for backfill too.
+- `setup()` prints it as well, and `setupBackfill()` estimates the cost for *your* mail.
+- Every run logs `estCostUsd` and its token counts. Backfill's estimate already includes the batch discount.
+- Prices change, so the figures here use the list prices on file in `src/core/cost.ts`. Check the Claude pricing page for current rates.
 
 ## Daily use
 **Review quarantine** in `AI/To-Be-Reviewed-Junk`:
@@ -223,7 +315,7 @@ Each run logs a JSON summary to the execution log, followed by one line per deci
 ```
 - **Junk precision** is `1 − rescued / quarantined`, over all time. The target is at least 95%.
 - **Inbox reduction** is archived threads divided by threads scanned, per run. The target is at least 50%.
-- **Cost** is estimated from token usage. Haiku 5.5 at low effort costs about $0.0002 per thread, so roughly $0.60 a month at 100 threads a day.
+- **Cost** (`estCostUsd`) is estimated from the run's token usage. See [Cost: what you pay for](#cost-what-you-pay-for) for worked examples.
 
 ## Known trade-offs
 - **Receipts and invoices are classified by the LLM, with no hard rule.** A misread receipt still only ends up in quarantine, never in Trash, but check quarantine before you approve deletions.

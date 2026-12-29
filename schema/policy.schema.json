@@ -182,7 +182,8 @@
       "properties": {
         "model": {
           "type": "string",
-          "default": "claude-haiku-5-5"
+          "default": "claude-haiku-5-5",
+          "description": "Model that classifies each thread. Cost per classified thread: claude-haiku-5-5 ~$0.0002, claude-sonnet-5-5 ~$0.004 (20x). Protected mail, learned rules and filters never reach the model and cost nothing."
         },
         "effort": {
           "enum": [

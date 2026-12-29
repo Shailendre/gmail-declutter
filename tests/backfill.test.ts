@@ -3,6 +3,7 @@ import { buildBackfill, zonedMidnightEpoch } from "../src/config/backfill";
 import { resolveDeployment } from "../src/config/deployment";
 import { BF_KEYS, runBackfillStep } from "../src/core/backfill";
 import { StateStore } from "../src/core/run";
+import { costPerThreadUsd, tokenCostUsd } from "../src/core/cost";
 import { FakeProvider, fakeAnthropic, thread } from "./fakes";
 import { TEST_CONFIG } from "./fixtures";
 
@@ -160,6 +161,8 @@ describe("backfill run (Message Batches, the default)", () => {
     expect(p.calls.filter((c) => !c.startsWith("hasRepliedTo"))).toEqual([]);
     expect(Object.keys(state.data).filter((k) => k.startsWith("QM_BF_"))).toEqual([]);
     expect(r.decisions.length).toBe(3);
+    expect(r.metrics.claudeSharePct).toBeGreaterThan(0);
+    expect(Number(r.metrics.estCostPer1000ThreadsUsd)).toBeGreaterThan(0);
   });
 
   it("a changed range starts over from its newest end", () => {
@@ -185,5 +188,14 @@ describe("backfill run (sync mode)", () => {
     expect(p.get("feb").labels).toContain("AI/Promotions");
     expect(r.done).toBe(true);
     expect(Number(r.metrics.estCostUsd)).toBeGreaterThan(0);
+  });
+});
+
+describe("cost model", () => {
+  it("prices one classified thread; batches are half; unknown models have no estimate", () => {
+    expect(costPerThreadUsd("claude-haiku-5-5")).toBeCloseTo(0.00021, 6); // 600 in x $0.10/M + 300 out x $0.50/M
+    expect(costPerThreadUsd("claude-haiku-5-5", 0.5)).toBeCloseTo(0.000105, 6);
+    expect(costPerThreadUsd("claude-sonnet-5-5")).toBeCloseTo(0.0042, 6);
+    expect(tokenCostUsd("some-other-model", 1, 1)).toBeNull();
   });
 });

@@ -138,6 +138,17 @@ Also: `schema/*.schema.json` (editor autocomplete) and `deployments/example/` (t
 - **VII.** The engine has no personal values. Reserved categories, Junk archiving and guardrail order are owned by `buildConfig` and `validateConfig` (re-checked at run time). Every file is validated before build. Compiled queries are reviewable in `filters.lock.json` and translated again only when the English changes or `--force` is used.
 
 ## Cost estimate
+The cost model lives in `core/cost.ts`: list prices on file, plus about 600 input and 300 output tokens per classified thread. It drives `estCostUsd` and the estimates printed by `validate`, `setup()` and `setupBackfill()`.
+
+| | Per classified thread (Haiku 5.5) | Worked example |
+|---|---|---|
+| Realtime | ~$0.0002 | 100 mails a day: 30 protected and 10 matched by filters or rules are free, 60 go to Claude, so about $0.013 a day, ≈ **$0.38/month** |
+| Backfill, batch | ~$0.0001 | 12,000 old threads, 30% free: 8,400 × $0.0001 ≈ **$0.88 total** (about 8 days at 300 × 5 runs a day) |
+| Backfill, sync | ~$0.0002 | Same backlog: ≈ $1.76 |
+| Filter compile | ~$0.01 per filter (Opus 5.5) | Once per change of the English text |
+
+How often triggers fire doesn't change cost; how many threads reach Claude does. Dry runs cost the same per thread as live runs.
+
 - **Run time:** about $0.0002 per thread Claude classifies (Haiku 5.5, low effort), so about 100 threads a day costs **about $0.60 a month**. Filter hits, rule hits and protected threads cost nothing, so more filters means a lower bill.
 - **Backfill:** Message Batches at 50%, so about $0.0001 per thread, and roughly $1 for a year of ~10k Inbox threads. Deterministic hits cost nothing.
 - **Deploy time:** one Opus 5.5 call per *changed* English filter, a few hundred tokens each. That's cents, paid once.

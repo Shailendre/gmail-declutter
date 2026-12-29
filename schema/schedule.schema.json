@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "QuarantineMail schedule (input 3 of 3)",
-  "description": "When triage runs. Apps Script clock triggers fire within ~15 minutes of the requested time.",
+  "description": "When triage runs. Apps Script clock triggers fire within ~15 minutes of the requested time. Cost does not depend on how often it runs: each thread is classified once, and only threads Claude classifies cost money (about $0.0002 each on Haiku 5.5).",
   "type": "object",
   "additionalProperties": false,
   "required": [

@@ -18,6 +18,7 @@ import { isReady, resolveDeployment, ResolvedDeployment } from "../config/deploy
 import { buildConfig } from "../config/policy";
 import { buildSchedule, isValidTimeZone } from "../config/schedule";
 import { buildTarget } from "../config/target";
+import { BATCH_DISCOUNT, costPerThreadUsd, usd } from "../core/cost";
 import { buildBundle, distDir } from "./build";
 import { compileFilters, mergeIntoLock } from "./compile";
 import { CliError, dirOf, EXAMPLE, FILES, listDeployments, NAME, pickName, readDeployment, writeJson, writeLock } from "./files";
@@ -78,10 +79,20 @@ function describe(d: ResolvedDeployment) {
     log(`     retention: warns with ${c.labels.expiring} ${c.retention.warnDays}d before trashing, at most ${c.retention.maxPerRun} per run`);
   }
   schedule();
+  const per = costPerThreadUsd(c.model);
+  log(
+    per === null
+      ? `     cost:     no price on file for ${c.model}; see the run log's token counts`
+      : `     cost:     ~${usd(per)} per thread Claude classifies (${c.model}); e.g. 50 a day = about ${usd(per * 50 * 30)}/month. Protected mail, learned rules and filters are free`,
+  );
   const b = d.backfill;
   if (b) {
     log(`  4. backfill  ${b.after} to ${b.before} (before is exclusive), ${b.chunkDays}-day chunks, up to ${b.maxThreadsPerRun} threads/run, ${b.llm === "batch" ? "Message Batches (half price)" : "sync calls"}`);
     log(`               runs ${b.description}  [${b.triggers.length} trigger(s)]`);
+    const bper = costPerThreadUsd(c.model, b.llm === "batch" ? BATCH_DISCOUNT : 1);
+    if (bper !== null) {
+      log(`     cost:     ~${usd(bper)} per thread Claude classifies; e.g. 10,000 old threads = about ${usd(bper * 10_000)} (setupBackfill() prints an estimate from your own mail)`);
+    }
   }
 }
 

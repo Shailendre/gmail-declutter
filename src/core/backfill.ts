@@ -7,7 +7,8 @@ import { applyResult, createPipeline, newReport, PipelineCtx, routeDeterministic
 import { checkProtection } from "./guardrails";
 import { planForError, planForProtected } from "./policy";
 import { MailProvider } from "./provider/MailProvider";
-import { PRICES, StateStore } from "./run";
+import { StateStore } from "./run";
+import { BATCH_DISCOUNT, costPerThreadUsd, tokenCostUsd } from "./cost";
 import { QMConfig, RunReport, ThreadSummary } from "./types";
 
 /**
@@ -125,6 +126,13 @@ export function runBackfillStep(deps: BackfillDeps): BackfillReport {
     report.counters.remainingEstimate = provider.countThreads(backfillQuery(c, b.afterEpoch, cursor), 500);
     const hits = filterHitsFor(ctx, sample, b.afterEpoch, cursor);
     const rest = routeDeterministic(ctx, sample, hits, outOfTime);
+    // Cost projection from the sample: only threads that reach Claude cost money.
+    const perThread = costPerThreadUsd(c.model, b.llm === "batch" ? BATCH_DISCOUNT : 1);
+    if (sample.length && perThread !== null) {
+      const share = rest.length / sample.length;
+      report.metrics.claudeSharePct = Math.round(share * 100);
+      report.metrics.estCostPer1000ThreadsUsd = Number((1000 * share * perThread).toFixed(3));
+    }
     if (rest.length && deps.apiKey) {
       const results = classifyBatch(c, deps.apiKey, rest.map((t) => buildLlmInput(t, c.snippetChars)), deps.http);
       rest.forEach((t, i) => applyResult(ctx, t, results[i]));
@@ -283,9 +291,8 @@ export function runBackfillStep(deps: BackfillDeps): BackfillReport {
   persist();
   report.metrics.inputTokens = inTok;
   report.metrics.outputTokens = outTok;
-  const price = PRICES[c.model];
-  const discount = b.llm === "batch" ? 0.5 : 1;
-  if (price) report.metrics.estCostUsd = Number((((inTok * price.in + outTok * price.out) / 1e6) * discount).toFixed(5));
+  const cost = tokenCostUsd(c.model, inTok, outTok, b.llm === "batch" ? BATCH_DISCOUNT : 1);
+  if (cost !== null) report.metrics.estCostUsd = Number(cost.toFixed(5));
   const total = Number(state.get(BF_KEYS.totalProcessed) ?? "0") + processedThisRun;
   state.set(BF_KEYS.totalProcessed, String(total));
   report.metrics.totalProcessed = total;

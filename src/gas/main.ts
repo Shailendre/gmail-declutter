@@ -13,6 +13,7 @@ import { makeRunId, runTriage, STATE_KEYS, StateStore } from "../core/run";
 import { rulesFromProperties } from "../core/rules";
 import { RunReport } from "../core/types";
 import { BF_KEYS, runBackfillStep } from "../core/backfill";
+import { costPerThreadUsd } from "../core/cost";
 import { loadBackfill, loadConfig, loadSchedule } from "./deployment";
 import { GmailProvider } from "./GmailProvider";
 import {
@@ -171,7 +172,13 @@ export function setupBackfill(): void {
   installTriggers(bf, BACKFILL_HANDLER);
   console.log(`backfill ${bf.after} to ${bf.before}: triggers installed (${bf.triggers.length}), ${bf.description}`);
   console.log(`BACKFILL_DRY_RUN=${isBackfillDryRun()}. Running a preview now...`);
-  runBackfill();
+  const r = runBackfill();
+  if (r && r.metrics.estCostPer1000ThreadsUsd !== undefined) {
+    console.log(
+      `Cost estimate: ${r.metrics.claudeSharePct}% of the sample needs Claude (the rest is free: protected, rules, filters), ` +
+        `so about $${r.metrics.estCostPer1000ThreadsUsd} per 1,000 threads (${bf.llm === "batch" ? "Batches API, half price" : "sync"}).`,
+    );
+  }
   console.log("Review the preview above. When happy, run backfillGoLive().");
 }
 
@@ -234,6 +241,10 @@ export function setup(): void {
 
   installTriggers(schedule);
   console.log(`triggers installed (${schedule.triggers.length}): ${schedule.description} [cron "${schedule.cron}"]`);
+  const per = costPerThreadUsd(config.model);
+  if (per !== null) {
+    console.log(`Cost: about $${per.toFixed(4)} per thread Claude classifies (${config.model}); each run logs estCostUsd. Dry runs call Claude too.`);
+  }
   const filters = config.categories.filter((c) => c.query);
   if (filters.length) console.log(`${filters.length} policy filter(s). Run previewFilters() to see what they match.`);
 

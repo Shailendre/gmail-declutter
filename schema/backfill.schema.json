@@ -18,7 +18,7 @@
     },
     "cron": {
       "type": "string",
-      "description": "Same cron subset as schedule.json (at most 6 triggers). Read in schedule.json's time zone.",
+      "description": "Same cron subset as schedule.json (at most 6 triggers). Read in schedule.json's time zone. Pick hours away from schedule.json's time; the two never overlap (a lock), but the daily run would wait.",
       "examples": [
         "0 */2 * * *",
         "0 1,4 * * *",
@@ -54,7 +54,7 @@
         "sync"
       ],
       "default": "batch",
-      "description": "batch: Message Batches API at half price, results applied on a later run (usually within an hour, at most 24h). sync: immediate calls like realtime."
+      "description": "batch: Message Batches API at half price, results applied on a later run (usually within an hour, at most 24h). sync: immediate calls like realtime. Cost per classified thread on Haiku 5.5: about $0.0001 (batch) or $0.0002 (sync); 10,000 threads is about $1 or $2. setupBackfill() estimates it from your own mail."
     },
     "previewSize": {
       "type": "integer",
